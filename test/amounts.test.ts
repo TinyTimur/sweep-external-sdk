@@ -33,10 +33,16 @@ describe('sumSettledTargetRaw', () => {
   it('sums only outputs matching the target', () => {
     const total = sumSettledTargetRaw(
       [
-        { chainId: 42161, symbol: 'USDC', amount: '9.950000000000000000', amountBasis: 'estimated' },
-        { chainId: 42161, symbol: 'USDC', amount: '0.05', amountBasis: 'estimated' },
-        { chainId: 8453, symbol: 'USDC', amount: '1', amountBasis: 'actual' },
-        { chainId: 42161, symbol: 'WETH', amount: '1', amountBasis: 'actual' },
+        {
+          chainId: 42161,
+          symbol: 'USDC',
+          amount: '9.950000000000000000',
+          amountBasis: 'estimated',
+          txHash: '0x'.padEnd(66, 'a'),
+        },
+        { chainId: 42161, symbol: 'USDC', amount: '0.05', amountBasis: 'estimated', txHash: null },
+        { chainId: 8453, symbol: 'USDC', amount: '1', amountBasis: 'actual', txHash: null },
+        { chainId: 42161, symbol: 'WETH', amount: '1', amountBasis: 'actual', txHash: null },
       ],
       target
     )
