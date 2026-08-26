@@ -13,7 +13,7 @@
 //
 // Simplifications versus production, called out inline:
 //   - persistence is in-memory Maps; production writes to a database
-//   - the ambiguous-outcome retry happens once, immediately; production
+//   - the unknown-outcome retry happens once, immediately; production
 //     schedules retries with backoff and survives process restarts
 
 import crypto from 'node:crypto'
@@ -53,19 +53,30 @@ const store = {
   attempts: new Map(),
 }
 
-// Persist first, transmit second, retry the SAME body with the SAME key on an
-// ambiguous outcome. `send` receives the idempotency key and performs one call.
+// An outcome is unknown when the request never reached Sweep AND when Sweep
+// answered 5xx: in both cases the mutation may or may not have been applied,
+// so the request must be replayed with the same bytes and the same key. A 4xx
+// is a definitive answer — replaying it only repeats the rejection, and 429
+// needs the RateLimit-* headers rather than an immediate retry.
+function outcomeIsUnknown(result) {
+  return !result.reachable || result.upstreamStatus >= 500
+}
+
+// Persist first, transmit second, retry the SAME body with the SAME key while
+// the outcome is unknown. `send` receives the idempotency key and performs one call.
 async function mutateOnce(operation, body, send) {
   const idempotencyKey = `${operation}-${crypto.randomUUID()}`
   store.pendingRequests.set(idempotencyKey, { operation, body, acknowledged: false })
 
   let result = await send(idempotencyKey)
-  if (!result.reachable) {
-    // Outcome unknown — replay the identical request once. Production retries
-    // with backoff until Sweep answers, surviving restarts via the store.
+  if (outcomeIsUnknown(result)) {
+    // Replay the identical request once. Production retries with backoff until
+    // Sweep answers definitively, surviving restarts via the store.
     result = await send(idempotencyKey)
   }
-  if (result.reachable) {
+  // Only a definitive answer clears the pending record. A request still marked
+  // unacknowledged is one this process must replay, not one it may drop.
+  if (!outcomeIsUnknown(result)) {
     store.pendingRequests.get(idempotencyKey).acknowledged = true
   }
   return result

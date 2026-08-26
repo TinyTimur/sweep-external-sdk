@@ -77,11 +77,14 @@ if (!result.reachable) {
 ```
 
 `prepare`, `submitted` and `status` follow the same shape. Every result is a
-discriminated union: `reachable: false` means the outcome is ambiguous and the
-identical request must be retried with the same idempotency key; `reachable:
-true, ok: false` means Sweep definitively rejected the request — the common
-case in production, handled per the tables at
-[docs.trysweep.finance/errors](https://docs.trysweep.finance/errors).
+discriminated union. `reachable: false` means the outcome is unknown and the
+identical request must be retried with the same idempotency key — and so does
+`reachable: true` with an `upstreamStatus` of 5xx, which may or may not have
+been applied. A 4xx is the only definitive rejection: it is the common case in
+production and is handled per the tables at
+[docs.trysweep.finance/errors](https://docs.trysweep.finance/errors), never by
+replaying the request. `examples/backend.js` implements exactly this rule in
+`outcomeIsUnknown`.
 
 Each HTTP result also carries `debug.signingString` — the canonical string
 that was signed, for comparing against the envelope in the
