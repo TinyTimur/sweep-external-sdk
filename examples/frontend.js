@@ -13,6 +13,7 @@
 
 import {
   readWalletCapabilities,
+  readWalletBatchEvidence,
   ensureChain,
   signAuthorization,
   executeChainAction,
@@ -96,34 +97,37 @@ export async function runSweep(provider, address, intent, { onStatus = () => {} 
 
   // 4. Execute every chain action in order, reporting evidence as it appears.
   const evidenceByChain = new Map()
+  async function reportEvidence(chainId, evidence) {
+    await backend('/submitted', {
+      attemptId: prepared.attemptId,
+      walletAuthorization: { signature },
+      chainResults: [{ chainId, ...(evidence.bundleId ? { bundleId: evidence.bundleId } : {}), txHashes: evidence.txHashes }],
+    })
+    evidenceByChain.set(chainId, evidence)
+    onStatus({ step: 'evidence', chainId, evidence })
+  }
   for (const action of prepared.chainActions) {
     await ensureChain(provider, action.chainId, CHAINS)
     await executeChainAction(provider, address, action, {
       waitForReceipt: (chainId, hash) => waitForReceipt(rpc, chainId, hash),
-      onEvidence: async (evidence) => {
-        // Report the moment evidence exists — a crash after broadcast must
-        // not lose it. Later receipt hashes go up as additive evidence.
-        evidenceByChain.set(action.chainId, evidence)
-        await backend('/submitted', {
-          attemptId: prepared.attemptId,
-          walletAuthorization: { signature },
-          chainResults: [...evidenceByChain.entries()].map(([chainId, e]) => ({
-            chainId,
-            ...(e.bundleId ? { bundleId: e.bundleId } : {}),
-            ...(e.txHashes.length ? { txHashes: e.txHashes } : {}),
-          })),
-        })
-        onStatus({ step: 'evidence', chainId: action.chainId, evidence })
-      },
+      onEvidence: (evidence) => reportEvidence(action.chainId, evidence),
     })
   }
 
   // 5. Poll until Sweep verifies settlement.
-  return pollUntilTerminal(prepared.attemptId, onStatus)
+  return pollUntilTerminal(prepared.attemptId, onStatus, async () => {
+    for (const [chainId, evidence] of evidenceByChain) {
+      if (!evidence.bundleId) continue
+      const current = await readWalletBatchEvidence(provider, chainId, evidence.bundleId).catch(() => null)
+      if (current?.status === 400 && !current.txHashes.length) throw new Error('The wallet cancelled the batch before inclusion.')
+      if (current?.txHashes.some((hash) => !evidence.txHashes.includes(hash))) await reportEvidence(chainId, current)
+    }
+  })
 }
 
-async function pollUntilTerminal(attemptId, onStatus, intervalMs = 5000) {
+async function pollUntilTerminal(attemptId, onStatus, updateEvidence = async () => {}, intervalMs = 5000) {
   for (;;) {
+    await updateEvidence()
     const snapshot = await backend(`/status/${encodeURIComponent(attemptId)}`)
     onStatus({ step: 'status', snapshot })
     if (['settled', 'failed', 'expired'].includes(snapshot.status)) {

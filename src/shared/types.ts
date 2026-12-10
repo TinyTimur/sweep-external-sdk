@@ -490,12 +490,13 @@ export interface ChainResult {
 
 /**
  * The executing wallet's EIP-712 signature over the prepare response's
- * `walletAuthorization` typed data. v1 supports EOA/EIP-7702 signers only;
- * a contract-wallet ERC-1271 signature is rejected with 400
- * `contract_wallet_unsupported`.
+ * `walletAuthorization` typed data. Use erc1271 for deployed contract
+ * wallets and supply per-chain signatures when their signing domains differ.
  */
 export interface WalletAuthorizationEvidence {
-  /** 65-byte 0x-prefixed hex signature. */
+  scheme?: 'ecdsa' | 'erc1271'
+  signaturesByChain?: Record<string, string>
+  /** 65 bytes for ECDSA, or up to 8192 bytes for ERC-1271. */
   signature: string
 }
 

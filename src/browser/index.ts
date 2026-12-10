@@ -21,13 +21,17 @@ export interface ChainMetadata {
  */
 export async function readWalletCapabilities(
   provider: Eip1193Provider,
-  address: string
+  address: string,
+  chainIds?: number[]
 ): Promise<Record<string, unknown>> {
   try {
-    return (await provider.request({
+    const result = await provider.request({
       method: 'wallet_getCapabilities',
-      params: [address],
-    })) as Record<string, unknown>
+      params: chainIds?.length ? [address, chainIds.map(toHexQuantity)] : [address],
+    })
+    return result && typeof result === 'object' && !Array.isArray(result)
+      ? result as Record<string, unknown>
+      : {}
   } catch {
     return {}
   }
@@ -41,8 +45,8 @@ export async function ensureChain(
 ): Promise<void> {
   const meta = chains[chainId]
   const hex = `0x${Number(chainId).toString(16)}`
-  const current = String(await provider.request({ method: 'eth_chainId' }))
-  if (current.toLowerCase() === hex) return
+  const current = BigInt(String(await provider.request({ method: 'eth_chainId' })))
+  if (current === BigInt(chainId)) return
 
   try {
     await provider.request({
@@ -51,7 +55,7 @@ export async function ensureChain(
     })
   } catch (error) {
     const code = (error as { code?: number } | null)?.code
-    if (code !== 4902 || !meta?.rpcUrls) throw error
+    if (code !== 4902 || !meta?.rpcUrls?.length) throw error
     await provider.request({
       method: 'wallet_addEthereumChain',
       params: [
@@ -64,9 +68,12 @@ export async function ensureChain(
         },
       ],
     })
+    if (BigInt(String(await provider.request({ method: 'eth_chainId' }))) !== BigInt(chainId)) {
+      await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] })
+    }
   }
-  const after = String(await provider.request({ method: 'eth_chainId' }))
-  if (after.toLowerCase() !== hex) {
+  const after = BigInt(String(await provider.request({ method: 'eth_chainId' })))
+  if (after !== BigInt(chainId)) {
     throw new Error(`Wallet is not on ${meta?.name || chainId}`)
   }
 }
@@ -106,7 +113,7 @@ export async function signAuthorization(
     method: 'eth_signTypedData_v4',
     params: [address, JSON.stringify(typedData)],
   })) as string
-  return { signature } // 65-byte ECDSA hex
+  return { signature }
 }
 
 export interface ChainActionEvidence {
@@ -121,10 +128,32 @@ export interface ExecuteChainActionOptions {
   addGasMargin?: (gas: bigint) => bigint
   /** Called as soon as a hash or bundle id exists; persist it before continuing. */
   onEvidence?: (evidence: ChainActionEvidence) => void | Promise<void>
+  /** Persist this id before sending, so a lost wallet response can be recovered. */
+  batchId?: string
+  /** Runs immediately before each wallet submission, including dependent transactions. */
+  beforeSend?: (index: number) => void | Promise<void>
 }
 
 const toHexQuantity = (v: string | number | bigint): string =>
   `0x${BigInt(v).toString(16)}`
+
+/** Read additive EIP-5792 receipts without issuing another wallet submission. */
+export async function readWalletBatchEvidence(provider: Eip1193Provider, chainId: number, bundleId: string) {
+  const result = await provider.request({ method: 'wallet_getCallsStatus', params: [bundleId] }) as {
+    id?: string; chainId?: string; status?: number; receipts?: { transactionHash?: string }[]
+  } | null
+  if (!result || result.id !== bundleId || typeof result.chainId !== 'string' ||
+      BigInt(result.chainId) !== BigInt(chainId) || !Number.isInteger(result.status)) {
+    throw new Error('Wallet batch status does not identify this batch and chain')
+  }
+  const receipts = result.receipts ?? []
+  if (!Array.isArray(receipts) || receipts.some((r) => !/^0x[\da-f]{64}$/i.test(r?.transactionHash ?? ''))) {
+    throw new Error('Wallet batch receipts contain an invalid transaction hash')
+  }
+  const status = result.status!
+  if (status < 100 || (status >= 300 && status < 400) || status >= 700) throw new Error('Unrecognized wallet batch status')
+  return { bundleId, status, txHashes: [...new Set(receipts.map((r) => r.transactionHash!.toLowerCase()))] }
+}
 
 /**
  * Execute one prepared chain action exactly as returned.
@@ -146,38 +175,23 @@ export async function executeChainAction(
       data: c.data || '0x',
       value: toHexQuantity(c.value || '0'),
     }))
-    let batchId: unknown
-    try {
-      const r = await provider.request({
-        method: 'wallet_sendCalls',
-        params: [
-          {
-            version: '2.0.0',
-            id: `partner-call-${globalThis.crypto.randomUUID()}`,
-            chainId: toHexQuantity(action.chainId),
-            from: address,
-            atomicRequired: Boolean(action.atomicRequired),
-            calls,
-          },
-        ],
-      })
-      batchId = typeof r === 'string' ? r : (r as { id?: string } | null)?.id
-    } catch (error) {
-      if ((error as { code?: number } | null)?.code === 4001) throw error // user rejection: stop
-      // Older EIP-5792 wallets accept the 1.0 shape.
-      const r = await provider.request({
-        method: 'wallet_sendCalls',
-        params: [
-          {
-            version: '1.0',
-            chainId: toHexQuantity(action.chainId),
-            from: address,
-            calls,
-          },
-        ],
-      })
-      batchId = typeof r === 'string' ? r : (r as { id?: string } | null)?.id
-    }
+    const requestedId = options.batchId ?? `partner-call-${globalThis.crypto.randomUUID()}`
+    if (!requestedId || [...requestedId].length > 255) throw new Error('Invalid batch id')
+    await options.beforeSend?.(0)
+    // A wallet may have accepted the batch even when its response was lost.
+    // A second send, including a legacy-version retry, can spend twice.
+    const r = await provider.request({
+      method: 'wallet_sendCalls',
+      params: [{
+        version: '2.0.0',
+        id: requestedId,
+        chainId: toHexQuantity(action.chainId),
+        from: address,
+        atomicRequired: Boolean(action.atomicRequired),
+        calls,
+      }],
+    })
+    const batchId = typeof r === 'string' ? r : (r as { id?: string } | null)?.id
     if (!batchId || typeof batchId !== 'string' || [...batchId].length > 255) {
       throw new Error('Wallet accepted the batch but returned no reportable id')
     }
@@ -196,16 +210,21 @@ export async function executeChainAction(
     const tx = transactions[i]!
     const params: Record<string, string> = {
       from: address,
+      chainId: toHexQuantity(action.chainId),
       to: tx.to,
       value: toHexQuantity(tx.value || '0'),
     }
     if (tx.data) params.data = tx.data
     if (tx.gas) params.gas = toHexQuantity(addGasMargin(BigInt(tx.gas)))
 
-    const hash = (await provider.request({
+    await options.beforeSend?.(i)
+    const hash = await provider.request({
       method: 'eth_sendTransaction',
       params: [params],
-    })) as string
+    })
+    if (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(hash)) {
+      throw new Error('Wallet returned no usable transaction hash')
+    }
     txHashes.push(hash)
     await onEvidence?.({ bundleId: null, txHashes: [...txHashes] })
 
@@ -235,9 +254,7 @@ export async function waitForReceipt(
       status?: string
     } | null
     if (receipt) {
-      if (receipt.status && BigInt(receipt.status) === 0n) {
-        throw new Error(`Transaction reverted: ${hash}`)
-      }
+      if (receipt.status == null || BigInt(receipt.status) !== 1n) throw new Error(`Transaction did not succeed: ${hash}`)
       return receipt
     }
     await new Promise((r) => setTimeout(r, 3000))
