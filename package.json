@@ -1,6 +1,6 @@
 {
   "name": "sweep-external-sdk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Official TypeScript SDK for the Sweep External API: signed backend client, webhook verification and browser wallet execution helpers",
   "license": "MIT",
   "homepage": "https://docs.trysweep.finance",
@@ -13,6 +13,9 @@
   },
   "type": "module",
   "sideEffects": false,
+  "workspaces": [
+    "packages/widget"
+  ],
   "engines": {
     "node": ">=20.9.0"
   },
@@ -39,6 +42,10 @@
   },
   "scripts": {
     "build": "tsup",
+    "build:widget": "npm run build --workspace sweep-widget",
+    "dev:widget": "vite examples/widget --host 127.0.0.1",
+    "predev:widget": "npm run build:widget",
+    "test:widget:browser": "npm run build:widget && node scripts/check-widget.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "check:examples": "node --check examples/backend.js && node --check examples/frontend.js",
@@ -55,8 +62,14 @@
   ],
   "devDependencies": {
     "@types/node": "22.20.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "playwright-core": "1.65.2",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
     "tsup": "8.5.0",
     "typescript": "5.9.3",
-    "vitest": "3.2.4"
+    "vite": "6.4.6",
+    "vitest": "4.1.12"
   }
 }

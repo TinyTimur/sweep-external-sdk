@@ -1,0 +1,20 @@
+{
+  "name": "sweep-widget",
+  "version": "0.1.0",
+  "description": "Embeddable React component for consolidating wallet assets with Sweep",
+  "type": "module",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/TinyTimur/sweep-external-sdk.git", "directory": "packages/widget" },
+  "files": ["dist", "LICENSE"],
+  "sideEffects": ["**/*.css"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./styles.css": "./dist/index.css"
+  },
+  "peerDependencies": { "react": ">=18 <20" },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "prepack": "npm run typecheck && npm run build"
+  }
+}

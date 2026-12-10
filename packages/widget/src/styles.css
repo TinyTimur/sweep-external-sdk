@@ -1,0 +1,53 @@
+.sw-widget {
+  --sw-accent: #fff261; --sw-ink: #191919; --sw-muted: #645f57; --sw-line: #e6e3dc;
+  box-sizing: border-box; width: min(100%, 440px); min-width: 0; padding: clamp(18px, 5%, 28px);
+  border: 1px solid var(--sw-line); border-radius: 22px; background: #fff; color: var(--sw-ink);
+  font: 15px/1.45 'Instrument Sans', system-ui, sans-serif; text-align: left; color-scheme: light;
+}
+.sw-widget *, .sw-widget *::before { box-sizing: border-box; }
+.sw-widget h2 { font: 500 clamp(26px, 6vw, 34px)/1.12 Georgia, serif; letter-spacing: -.045em; margin: 20px 0 12px; color: inherit; }
+.sw-widget button, .sw-widget input { font: inherit; color: inherit; }
+.sw-header, .sw-brand, .sw-address, .sw-asset>label, .sw-detail, .sw-input, .sw-input label { display: flex; align-items: center; }
+.sw-header, .sw-detail { justify-content: space-between; gap: 12px; }
+.sw-brand { font-size: 19px; font-weight: 700; letter-spacing: -.06em; gap: 7px; }
+.sw-brand i { display: block; width: 26px; height: 26px; background: url('./sweep-mark.png') center / contain no-repeat; }
+.sw-address { gap: 6px; border: 1px solid var(--sw-line); border-radius: 100px; padding: 4px 8px; font: 11px/1.3 ui-monospace,monospace; }
+.sw-address i { width: 6px; height: 6px; border-radius: 50%; background: #44805c; }
+.sw-subtitle, .sw-target>span, .sw-detail>span, .sw-widget small { color: var(--sw-muted); }
+.sw-subtitle { margin: 10px 0 18px; font-size: 14px; }
+.sw-target { border-bottom: 1px solid var(--sw-line); padding: 3px 0 18px; }
+.sw-target>span, .sw-target>strong, .sw-token>*, .sw-value>* { display: block; }
+.sw-target>span, .sw-assets legend { font-size: 12px; }
+.sw-target strong { font-size: 19px; margin-top: 2px; }
+.sw-target small { font-size: 14px; font-weight: 450; }
+.sw-assets { margin: 17px 0 0; border: 0; padding: 0; min-width: 0; }
+.sw-assets legend { padding: 0 0 5px; font-weight: 650; }
+.sw-asset { border-bottom: 1px solid var(--sw-line); }
+.sw-asset>label { gap: 10px; padding: 10px 0; cursor: pointer; min-width: 0; }
+.sw-asset input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--sw-ink); margin: 0; flex: none; }
+.sw-icon { width: 32px; height: 32px; border-radius: 50%; background: #f3f1e7; display: grid; place-items: center; font-size: 11px; overflow: hidden; flex: none; }
+.sw-icon img { width: 100%; height: 100%; object-fit: cover; }
+.sw-token,.sw-value,.sw-detail strong { min-width: 0; overflow-wrap: anywhere; }
+.sw-value { text-align: right; margin-left: auto; font-variant-numeric: tabular-nums; }
+.sw-value small,.sw-token small { font-size: 12px; }
+.sw-input { border: 1px solid var(--sw-line); background: #faf9f5; border-radius: 9px; gap: 4px; padding: 5px 8px; margin: 0 0 10px 26px; }
+.sw-input label { min-width: 0; flex: 1; gap: 8px; font-size: 12px; }
+.sw-input input { min-width: 0; width: 100%; border: 0; background: transparent; padding: 5px 0; }
+.sw-input button,.sw-link,.sw-recover button { border: 0; cursor: pointer; background: transparent; text-decoration: underline; }
+.sw-primary { cursor: pointer; display: block; width: 100%; padding: 13px 15px; border: 0; border-radius: 11px; background: var(--sw-accent); color: var(--sw-ink); font-weight: 650 !important; margin-top: 18px; }
+.sw-primary:hover:enabled { filter: brightness(.96); }
+.sw-widget button:disabled { opacity: .58; cursor: default; }
+.sw-widget :focus-visible { outline: 2px solid #736100; outline-offset: 3px; }
+.sw-link { display: block; margin: 12px auto 0; font-size: 13px !important; }
+.sw-rows { border-top: 1px solid var(--sw-line); margin: 13px 0; }
+.sw-detail { padding: 9px 0; border-bottom: 1px solid var(--sw-line); font-size: 13px; }
+.sw-detail strong { text-align: right; }
+.sw-amount { font-size: 28px; font-weight: 600; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.sw-amount span { font-size: 18px; }
+.sw-error { color: #962e23; background: #fff2ef; font-size: 13px; padding: 9px 12px; border-radius: 8px; overflow-wrap: anywhere; }
+.sw-recover label { display: block; } .sw-recover input { display: block; width: 100%; margin: 6px 0; }
+.sw-embed { width: min(100%, 440px); min-width: 0; }
+.sw-history { padding: 14px; color: #39352f; font: 13px/1.5 system-ui,sans-serif; }
+.sw-history>div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.sw-network { display:block; font-size:11px; }
+.sw-recipient { min-width:0; max-width:72%; overflow-wrap:anywhere; text-align:right; font-size:11px; }
