@@ -6,6 +6,6 @@ export default defineConfig({
   loader: { '.png': 'file' },
   external: ['react', 'react/jsx-runtime'],
   dts: true,
-  sourcemap: true,
+  sourcemap: false,
   clean: true,
 })

@@ -9,11 +9,11 @@
   "sideEffects": ["**/*.css"],
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-    "./styles.css": "./dist/index.css"
+    "./styles.css": { "types": "./dist/index.css.d.ts", "default": "./dist/index.css" }
   },
   "peerDependencies": { "react": ">=18 <20" },
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && node finish-build.mjs",
     "typecheck": "tsc --noEmit",
     "prepack": "npm run typecheck && npm run build"
   }
