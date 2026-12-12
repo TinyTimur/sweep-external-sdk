@@ -1,8 +1,8 @@
 import { ensureChain, executeChainAction, readWalletBatchEvidence, signAuthorization, verifyPreparedCalls, waitForReceipt } from '../../../src/browser/index.js'
 import type { ChainAction, ChainMetadata, WalletAuthorizationEvidence } from '../../../src/browser/index.js'
-import type { Prepared, Selection, Status, WidgetApi, WidgetProvider } from './api.js'
+import type { Prepared, Selection, Status, Target, WidgetApi, WidgetProvider } from './api.js'
 import { WidgetApiError } from './api.js'
-import { addEvidence, journal, updateAttempt } from './journal.js'
+import { addEvidence, journal, matchesAttempt, updateAttempt } from './journal.js'
 import type { SavedAttempt } from './journal.js'
 
 export const terminal = (status?: string) => ['settled', 'expired', 'failed'].includes(status ?? '')
@@ -132,11 +132,15 @@ async function resolveContractTransaction(p: WidgetProvider, chainId: number, re
 }
 
 export async function executePrepared(api: WidgetApi, p: WidgetProvider, key: string, wallet: string,
-  response: Prepared, sources: Selection[], active: () => void, progress: (message: string) => void) {
+  response: Prepared, sources: Selection[],
+  tracking: { target: Target; notifySettlement: boolean; notifyFunds: boolean },
+  active: () => void, progress: (message: string) => void) {
   // Retain a private snapshot across asynchronous signature and wallet prompts.
   const prepared = structuredClone(response)
   assertFresh(prepared)
   const id = prepared.attemptId
+  const partnerId = prepared.walletAuthorization?.message.partnerId
+  if (!partnerId) throw new Error('Missing partner in Sweep authorization.')
   await journal(key, (existing) => {
     if (existing) throw new Error('An existing attempt is being tracked for this wallet.')
     // Recovery only needs the approval prefix and call positions. Never store
@@ -146,7 +150,7 @@ export async function executePrepared(api: WidgetApi, p: WidgetProvider, key: st
         ...tx, data: /^0x095ea7b3[\da-f]{128}$/i.test(tx.data) ? tx.data : '0x',
       })) ?? null,
     }))
-    return { key, id, wallet, prepared: { ...prepared, token: '', walletAuthorization: null, chainActions },
+    return { key, id, wallet, partnerId, ...tracking, prepared: { ...prepared, token: '', walletAuthorization: null, chainActions },
       sources, pending: [], chains: prepared.chainActions.map(({ chainId }) => ({ chainId, txHashes: [] })) }
   })
   try {
@@ -278,8 +282,10 @@ export async function syncAttempt(api: WidgetApi, p: WidgetProvider, record: Sav
   }
   const status = await api.request<Status>('status', prepared.statusToken ?? prepared.token)
   return updateAttempt(key, id, latest => {
-    latest.status = status
-    if (terminal(status.status) && (!latest.pending.length || latest.reportingClosed)) {
+    if (!matchesAttempt(latest, status)) throw new Error('Sweep status does not match this wallet or attempt.')
+    // An older poll in another tab cannot roll back a settled sweep.
+    if (latest.status?.status !== 'settled') latest.status = status
+    if (terminal(latest.status.status) && (!latest.pending.length || latest.reportingClosed)) {
       delete latest.reportToken
       delete latest.authorization
       delete latest.contractProof

@@ -18,13 +18,18 @@ const executablePath = [process.env.SWEEP_BROWSER_PATH, chromium.executablePath(
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find((p) => p && existsSync(p))
 if (!executablePath) throw new Error('Set SWEEP_BROWSER_PATH to a Chromium or Chrome executable.')
 const server = await createServer({ root: fileURLToPath(new URL('../examples/widget/', import.meta.url)),
+  plugins: [{ name: 'test-widget-events', enforce: 'pre', transform(source, id) {
+    if (id.endsWith('/widget/main.tsx')) return source.replaceAll('<SweepWidget ', '<SweepWidget {...window.testEvents} ')
+  } }],
   server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
 await server.listen()
 let browser
 try {
   browser = await chromium.launch({ executablePath, headless: true })
   for (const mode of ['atomic', 'lost-batch', 'sequential', 'safe', 'decline', 'switch-account', 'unsupported', 'remaining', 'approval-expired', 'offchain-failure', 'report-outage',
-    'wrong-domain', 'wrong-plan', 'extra-field', 'expired-auth']) {
+    'wrong-domain', 'wrong-plan', 'extra-field', 'expired-auth', 'settled-only', 'callbacks', 'archive', 'two-tabs',
+    'bad-proof', 'bad-status', 'failed', 'funds-account-change', 'deposit-example',
+    'delayed-funds', 'expired-funds']) {
     const context = await browser.newContext({ viewport: { width: 375, height: 800 } })
     try { await exercise(context, mode); console.log('Passed ' + mode) } finally { await context.close() }
   }
@@ -36,9 +41,33 @@ async function exercise(context, mode) {
   const reports = [], requests = [], errors = [], walletCalls = []
   let canPoll = mode !== 'lost-batch'
   page.on('pageerror', (e) => errors.push(e.message))
-  await page.exposeFunction('walletCall', (method, params) => { walletCalls.push({ method, params }) })
-  await page.exposeFunction('pollEnabled', () => canPoll)
-  await page.addInitScript(({ wallet, hashes, mode }) => {
+  const events = []
+  const observing = ['settled-only', 'callbacks', 'archive', 'two-tabs', 'bad-proof', 'bad-status', 'failed', 'funds-account-change', 'delayed-funds', 'expired-funds'].includes(mode)
+  let confirmed = !['archive', 'two-tabs', 'delayed-funds'].includes(mode)
+  let invalid = 'amount'
+  await context.exposeFunction('observe', (name, payload) => events.push({ name, payload }))
+  await context.exposeFunction('walletCall', (method, params) => { walletCalls.push({ method, params }) })
+  await context.exposeFunction('pollEnabled', () => canPoll)
+  await context.addInitScript(({ wallet, hashes, mode, observing }) => {
+    if (observing) window.testEvents = {
+      onStatus(status) {
+        void window.observe('status', status.status)
+        status.status = 'failed'
+        status.settledOutputs.length = 0
+        throw new Error('test host failure')
+      },
+      async onSettled(status) {
+        await window.observe('settled', status)
+        status.settledOutputs.length = 0
+        throw new Error('test host rejection')
+      },
+      ...(mode === 'settled-only' ? {} : { onFundsReceived(funds) {
+        void window.observe('funds', funds)
+        funds.amount = '0'
+        throw new Error('test deposit failure')
+      } }),
+    }
+    if (mode === 'delayed-funds') delete window.testEvents.onSettled
     const accounts = () => localStorage.getItem('connected') ? [wallet] : []
     let direct = 0, chainId = '0x1'
     const now = Date.now.bind(Date)
@@ -76,11 +105,11 @@ async function exercise(context, mode) {
         default: throw new Error('Unexpected method ' + method)
       }
     } }
-  }, { wallet, hashes, mode })
+  }, { wallet, hashes, mode, observing })
   let sequence = 0, expectedCount = 0, activeSources = [], outages = 0
   const withRemainder = ['remaining','approval-expired'].includes(mode)
   const displayed = mode === 'remaining' ? [selection, second] : [selection]
-  await page.route('**/api/widget/v1/**', async (route) => {
+  await context.route('**/api/widget/v1/**', async (route) => {
     const req = route.request(), op = new URL(req.url()).pathname.split('/').pop()
     const body = req.postDataJSON()
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': '*' }
@@ -135,14 +164,37 @@ async function exercise(context, mode) {
       if (mode === 'report-outage' && outages++ < 2) return route.fulfill({ status: 503, headers, json: { code: 'unavailable' } })
       reports.push(body); json = {}
     }
+    const number = req.headers().authorization?.match(/status-(\d+)/)?.[1] ?? sequence
+    const identity = { apiVersion: '1', attemptId: 'a' + number, intentSessionId: 'q' + number, partnerId: 'test',
+      walletAddress: wallet.toLowerCase(), recipient: wallet.toLowerCase() }
     if (op === 'status') {
-      const settled = reports.some((p) => p.chainResults[0].txHashes.length === expectedCount)
-      json = { attemptId: 'a' + sequence, status: settled ? 'settled' : 'prepared', perChainStatus: [{ chainId: 1,
-        status: settled ? 'settled' : 'prepared' }], settledOutputs: settled ? [{ amount: '25.21', amountBasis: 'actual', symbol: 'USDC' }] : [] }
+      const sent = reports.some((p) => p.chainResults[0].txHashes.length === expectedCount)
+      const status = sent ? (mode === 'failed' ? 'failed' : 'settled') : 'prepared'
+      json = { ...identity, status, perChainStatus: [{ chainId: 1, status }],
+        settledOutputs: sent && status === 'settled' ? [{ amount: confirmed ? '25.210000000000000000' : '24.99',
+          amountBasis: confirmed ? 'actual' : 'estimated', symbol: 'USDC', chainId: target.chainId, txHash: hashes[2] }] : [] }
+      if (mode === 'bad-status') json.attemptId = 'foreign'
+    }
+    if (op === 'funds') {
+      assert.equal(req.method(), 'GET')
+      assert.equal(req.headers().authorization, 'Bearer status-' + number)
+      assert.equal(body, null)
+      if (mode === 'expired-funds') return route.fulfill({ status: 401, headers, json: { code: 'widget_access_invalid' } })
+      json = confirmed ? { ...identity, status: 'confirmed', chainId: target.chainId, tokenAddress: target.address,
+        symbol: target.symbol, decimals: target.decimals, amount: '25.21', amountRaw: '25210000',
+        transactions: [{ txHash: hashes[2], blockHash: hashes[1], amountRaw: '25210000' }] } : { status: 'pending' }
+      if (mode === 'bad-proof') {
+        if (invalid === 'amount') json.amountRaw = '25210001'
+        if (invalid === 'recipient') json.recipient = token
+        if (invalid === 'hash') json.transactions[0].txHash = hashes[0]
+        if (invalid === 'duplicate') json.transactions.push(json.transactions[0])
+        if (invalid === 'token') json.tokenAddress = token
+      }
+      if (mode === 'funds-account-change') await page.evaluate(() => localStorage.removeItem('connected'))
     }
     await route.fulfill({ json, headers })
   })
-  await page.goto(server.resolvedUrls.local[0])
+  await page.goto(server.resolvedUrls.local[0] + (mode === 'deposit-example' ? '?deposit' : ''))
   await page.getByRole('button', { name: 'Connect wallet' }).click()
   await page.getByRole('checkbox').first().waitFor()
   for (const checkbox of await page.getByRole('checkbox').all()) await checkbox.check()
@@ -197,7 +249,122 @@ async function exercise(context, mode) {
     assert.deepEqual(reports.at(-1).chainResults[0].txHashes, [hashes[0]])
     return
   }
+  if (mode === 'bad-status' || mode === 'failed') {
+    await page.getByText(mode === 'failed' ? 'Execution failed' : /status does not match/).first().waitFor()
+    assert.equal(events.some(e => e.name !== 'status'), false)
+    assert.equal(requests.some(r => r.op === 'funds'), false)
+    return
+  }
   await page.getByRole('heading', { name: 'Assets consolidated' }).waitFor()
+  const waitUntil = async check => {
+    for (let i = 0; i < 100; i++) {
+      if (check()) return
+      await page.waitForTimeout(30)
+    }
+    assert.fail('Timed out waiting for widget event in ' + mode + ': ' + JSON.stringify(events.map(e => e.name)))
+  }
+  const deliveries = () => events.filter(e => e.name === 'funds')
+  const settlements = () => events.filter(e => e.name === 'settled')
+  const polls = () => requests.filter(r => r.op === 'funds').length
+  if (mode === 'delayed-funds') {
+    await waitUntil(() => polls() === 1)
+    await page.getByText('Estimated delivery · 24.99 USDC').waitFor()
+    assert.equal(deliveries().length, 0)
+    confirmed = true
+    await page.getByText('Received · 25.21 USDC', { exact: true }).waitFor()
+    await waitUntil(() => deliveries().length === 1)
+    assert.equal(deliveries()[0].payload.amountRaw, '25210000')
+    assert.equal(polls(), 2)
+    assert.equal(settlements().length, 0)
+    assert.equal(methods().filter(m => m === 'eth_sendTransaction').length, 2)
+    assert.deepEqual(errors, [])
+    return
+  }
+  if (mode === 'expired-funds') {
+    await page.getByText(/Receipt tracking expired/).waitFor()
+    assert.equal(settlements().length, 1)
+    assert.equal(deliveries().length, 0)
+    assert.equal(polls(), 1)
+    await page.getByRole('button', { name: 'Return to assets' }).click()
+    await page.getByRole('checkbox').first().waitFor()
+    assert.equal(await page.getByText('Earlier sweeps').count(), 0)
+    return
+  }
+  if (mode === 'deposit-example') {
+    await page.getByText('Ready to review a separate deposit of 25.21 USDC on chain 8453.').waitFor()
+    assert.equal(polls(), 1)
+    assert.equal(methods().filter(m => m === 'eth_sendTransaction').length, 2)
+    assert.deepEqual(errors, [])
+    return
+  }
+  if (observing) {
+    await waitUntil(() => settlements().length === 1)
+    assert.equal(settlements()[0].payload.status, 'settled')
+    assert.equal(settlements()[0].payload.settledOutputs[0].amountBasis, confirmed ? 'actual' : 'estimated')
+    if (mode === 'settled-only') {
+      await page.reload()
+      await page.getByText(/Received ·/).waitFor()
+      assert.equal(settlements().length, 1)
+      assert.equal(polls(), 0)
+      return
+    }
+    await waitUntil(() => polls() > 0)
+    if (mode === 'funds-account-change') {
+      await page.waitForTimeout(150)
+      assert.equal(deliveries().length, 0)
+      return
+    }
+    if (mode === 'bad-proof') {
+      for (invalid of ['recipient', 'hash', 'duplicate', 'token', 'valid']) {
+        const previous = polls()
+        assert.equal(deliveries().length, 0)
+        await page.reload()
+        await waitUntil(() => polls() > previous)
+        await page.waitForTimeout(80)
+      }
+    }
+    if (mode === 'archive') {
+      await page.getByRole('button', { name: 'Return to assets' }).click()
+      await page.getByText('Verifying receipt', { exact: true }).waitFor()
+      assert.equal(deliveries().length, 0)
+      confirmed = true
+      await page.reload()
+      await page.getByText('Funds received', { exact: true }).waitFor()
+    }
+    if (mode === 'two-tabs') {
+      const secondPage = await context.newPage()
+      confirmed = true
+      await Promise.all([page.reload(), secondPage.goto(server.resolvedUrls.local[0])])
+      await Promise.all([page, secondPage].map(tab => tab.getByRole('heading', { name: 'Assets consolidated' }).waitFor()))
+      await waitUntil(() => deliveries().length === 1)
+      for (const tab of [page, secondPage]) {
+        await tab.getByText('Received · 25.21 USDC', { exact: true }).waitFor({ timeout: 5000 })
+        assert.equal(await tab.getByText(/Verifying the exact amount/).count(), 0)
+      }
+      await secondPage.close()
+    }
+    await waitUntil(() => deliveries().length === 1)
+    const result = deliveries()[0].payload
+    assert.equal(result.amountRaw, '25210000')
+    assert.equal(result.amount, '25.21')
+    assert.equal(result.recipient, wallet.toLowerCase())
+    assert.equal(result.tokenAddress, target.address)
+    assert.deepEqual(result.transactions, [{ txHash: hashes[2], blockHash: hashes[1], amountRaw: result.amountRaw }])
+    assert.equal(events.filter(e => e.name !== 'status').map(e => e.name).join(','), 'settled,funds')
+    const before = polls()
+    await page.reload()
+    await page.getByText(mode === 'archive' ? 'Earlier sweeps' : /Received · 25.21/).first().waitFor()
+    await page.waitForTimeout(100)
+    assert.equal(polls(), before)
+    assert.equal(deliveries().length, 1)
+    assert.equal(settlements().length, 1)
+    assert.equal(methods().filter(m => m === 'eth_signTypedData_v4').length, 1)
+    assert.equal(methods().filter(m => m === 'eth_sendTransaction').length, 2)
+    assert.equal(reports.length, 2)
+    assert.deepEqual(errors, [])
+    return
+  }
+  assert.equal(polls(), 0)
   if (mode === 'report-outage') {
     const submitted = requests.filter((r) => r.op === 'submitted')
     assert.equal(submitted[0].key, submitted[1].key); assert.equal(submitted[1].key, submitted[2].key)

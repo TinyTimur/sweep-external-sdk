@@ -1,5 +1,5 @@
 import type { ChainResult, WalletAuthorizationEvidence } from '../../../src/shared/types.js'
-import type { Prepared, Selection, Status } from './api.js'
+import type { Prepared, Selection, Status, Target } from './api.js'
 
 export interface ChainProgress {
   chainId: number
@@ -15,6 +15,11 @@ export interface SavedAttempt {
   id: string
   wallet: string
   prepared: Prepared
+  partnerId?: string
+  target?: Target
+  notifySettlement?: boolean
+  notifyFunds?: boolean
+  received?: { attemptId: string; amount: string; symbol: string }
   sources?: Selection[]
   reportToken?: string
   reportTokenExpiresAt?: string
@@ -25,6 +30,12 @@ export interface SavedAttempt {
   pending: { key: string; result: ChainResult }[]
   status?: Status
   notice?: string
+}
+
+export function matchesAttempt(record: SavedAttempt, status: Pick<Status, 'attemptId' | 'intentSessionId' | 'partnerId' | 'walletAddress' | 'recipient'>) {
+  return status.attemptId === record.id && status.intentSessionId === record.prepared.intentSessionId &&
+    (!record.partnerId || status.partnerId === record.partnerId) &&
+    status.walletAddress?.toLowerCase() === record.wallet && status.recipient?.toLowerCase() === record.wallet
 }
 
 let connection: Promise<IDBDatabase> | undefined
@@ -44,7 +55,7 @@ function database() {
 // Each read/modify/write is a single IndexedDB transaction. A second tab
 // may help deliver evidence, but only the tab that created the attempt sends.
 export async function journal(key: string, mutate?: (record: SavedAttempt | undefined) => SavedAttempt | undefined,
-  archiveOnRelease = false): Promise<SavedAttempt | undefined> {
+  archiveOnRelease: boolean | 'ifPending' = false): Promise<SavedAttempt | undefined> {
   const db = await database()
   return new Promise((resolve, reject) => {
     const tx = db.transaction('attempts', mutate ? 'readwrite' : 'readonly')
@@ -60,7 +71,8 @@ export async function journal(key: string, mutate?: (record: SavedAttempt | unde
         value = mutate(value)
         if (value) store.put(value)
         else {
-          if (previous && archiveOnRelease) {
+          if (previous && (archiveOnRelease === true || (archiveOnRelease === 'ifPending' &&
+              previous.status?.status === 'settled' && (previous.notifyFunds || previous.notifySettlement)))) {
             const archived = { ...previous, key: key + '#' + previous.id, prepared: { ...previous.prepared, token: '' } }
             delete archived.authorization
             delete archived.contractProof

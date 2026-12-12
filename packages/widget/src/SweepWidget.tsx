@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { decimalToRawUnits, readWalletBatchEvidence, readWalletCapabilities } from '../../../src/browser/index.js'
 import { WidgetApi } from './api.js'
-import type { Asset, Prepared, Selection, Session, Status, WidgetProvider, WidgetQuote } from './api.js'
+import type { Asset, Prepared, Selection, Session, WidgetProvider, WidgetQuote } from './api.js'
+import { useSweepEvents } from './events.js'
+import type { SweepEvents } from './events.js'
 import { addEvidence, earlierAttempts, journal } from './journal.js'
 import type { SavedAttempt } from './journal.js'
 import { currentAccount, executePrepared, finished, remainingSources, syncAttempt } from './wallet.js'
 import './styles.css'
 
-export interface SweepWidgetProps {
+export interface SweepWidgetProps extends SweepEvents {
   /** Public ID issued for the partner, embedding origins and destination asset. */
   widgetId: string
   /** EIP-1193 provider from the host wallet. Omit to use window.ethereum. */
@@ -17,8 +19,6 @@ export interface SweepWidgetProps {
   apiUrl?: string
   /** Open the host's wallet selector when there is no provider yet. */
   onConnect?: () => void | Promise<void>
-  onStatus?: (status: Status) => void
-  onSettled?: (status: Status) => void
 }
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })
@@ -73,7 +73,7 @@ export function SweepWidget(props: SweepWidgetProps) {
 
   if (account && provider) return <div className="sw-embed" key={api.base + '/' + account}>
     <Connected api={api} wallet={account} provider={provider} events={props} archived={() => setHistoryVersion((v) => v + 1)} />
-    <EarlierSweeps api={api} wallet={account} provider={provider} revision={historyVersion} onStatus={props.onStatus} onSettled={props.onSettled} />
+    <EarlierSweeps api={api} wallet={account} provider={provider} revision={historyVersion} events={props} />
   </div>
   async function connect() {
     setConnecting(true)
@@ -90,14 +90,10 @@ export function SweepWidget(props: SweepWidgetProps) {
   </Shell>
 }
 
-function EarlierSweeps({ api, wallet, provider, revision, onStatus, onSettled }: {
-  api: WidgetApi; wallet: string; provider: WidgetProvider; revision: number
-  onStatus: SweepWidgetProps['onStatus']; onSettled: SweepWidgetProps['onSettled']
+function EarlierSweeps({ api, wallet, provider, revision, events }: {
+  api: WidgetApi; wallet: string; provider: WidgetProvider; revision: number; events: SweepEvents
 }) {
   const [records, setRecords] = useState<SavedAttempt[]>([])
-  const callbacks = useRef({ onStatus, onSettled })
-  callbacks.current = { onStatus, onSettled }
-  const reported = useRef(new Map<string, string>())
   useEffect(() => {
     let active = true
     let timer: ReturnType<typeof setTimeout>
@@ -110,12 +106,6 @@ function EarlierSweeps({ api, wallet, provider, revision, onStatus, onSettled }:
           const entry = finished(record) ? record : await syncAttempt(api, provider, record).catch(() => record)
           if (!entry || !active) continue
           next.push(entry)
-          const status = entry.status
-          if (status && reported.current.get(entry.id) !== status.status) {
-            reported.current.set(entry.id, status.status)
-            callbacks.current.onStatus?.(status)
-            if (status.status === 'settled') callbacks.current.onSettled?.(status)
-          }
         }
         if (active) setRecords(next)
       } finally { if (active) timer = setTimeout(() => void poll().catch(() => {}), 15_000) }
@@ -125,11 +115,19 @@ function EarlierSweeps({ api, wallet, provider, revision, onStatus, onSettled }:
   }, [api, wallet, provider, revision])
   if (!records.length) return null
   return <section className="sw-history" aria-label="Earlier sweeps"><strong>Earlier sweeps</strong>
-    {records.map((record) => <div key={record.id}><code>{short(record.id)}</code>
-      <span>{record.status?.status.replaceAll('_', ' ') ?? 'Tracking submission'}</span>
-      {finished(record) && <button type="button" onClick={() => void journal(record.key, () => undefined)
-        .then(() => setRecords((all) => all.filter((r) => r.id !== record.id))).catch(() => {})}>Dismiss</button>}</div>)}
+    {records.map((record) => <EarlierSweep key={record.id} api={api} provider={provider} events={events} record={record}
+      dismiss={() => setRecords((all) => all.filter((r) => r.id !== record.id))} />)}
   </section>
+}
+
+function EarlierSweep({ record, api, provider, events, dismiss }: {
+  record: SavedAttempt; api: WidgetApi; provider: WidgetProvider; events: SweepEvents; dismiss: () => void
+}) {
+  const { confirming, confirmed, expired } = useSweepEvents(record, api, provider, events)
+  return <div><code>{short(record.id)}</code>
+    <span>{expired ? 'Tracking expired' : confirming ? 'Verifying receipt' : confirmed ? 'Funds received' : record.status?.status.replaceAll('_', ' ') ?? 'Tracking submission'}</span>
+    {finished(record) && <button type="button" onClick={() => void journal(record.key, () => undefined)
+      .then(dismiss).catch(() => {})}>{confirming ? 'Stop tracking' : 'Dismiss'}</button>}</div>
 }
 
 function Connected({ api, wallet, provider, events, archived }: {
@@ -147,9 +145,7 @@ function Connected({ api, wallet, provider, events, archived }: {
   const [clock, setClock] = useState(Date.now)
   const alive = useRef(false)
   const working = useRef(false)
-  const latestEvents = useRef(events)
-  latestEvents.current = events
-  const lastStatus = useRef('')
+  const { confirming, confirmed, expired } = useSweepEvents(attempt, api, provider, events)
   const assertActive = () => { if (!alive.current) throw new Error('Wallet or widget changed.') }
 
   const load = useCallback(async () => {
@@ -191,12 +187,6 @@ function Connected({ api, wallet, provider, events, archived }: {
         setAttempt(next)
         setClock(Date.now())
         setError('')
-        const status = next?.status
-        if (status && lastStatus.current !== status.attemptId + '/' + status.status) {
-          lastStatus.current = status.attemptId + '/' + status.status
-          latestEvents.current.onStatus?.(status)
-          if (status.status === 'settled') latestEvents.current.onSettled?.(status)
-        }
       } catch (e) { if (current) setError(message(e)) }
       if (current) timer = setTimeout(poll, 6000)
     }
@@ -270,7 +260,7 @@ function Connected({ api, wallet, provider, events, archived }: {
   const [forceSequential, setForceSequential] = useState(false)
   const [batchRefused, setBatchRefused] = useState(false)
   async function execute() {
-    if (!quote) return
+    if (!quote || !session) return
     if (await currentAccount(provider) !== wallet) throw new Error('Reconnect the wallet that requested this quote.')
     const chainIds = [...new Set(quote.allocationPlan.legs.flatMap((leg) => leg.sourceAllocations.map((a) => a.chainId)))]
     const capabilities = forceSequential ? {} : await readWalletCapabilities(provider, wallet, chainIds)
@@ -278,7 +268,9 @@ function Connected({ api, wallet, provider, events, archived }: {
     assertActive()
     if (prepared.intentSessionId !== quote.intentSessionId) throw new Error('Prepared plan belongs to a different quote.')
     try {
-      await executePrepared(api, provider, key, wallet, prepared, quotedSources(quote), assertActive, (label) => { if (alive.current) setBusy(label) })
+      await executePrepared(api, provider, key, wallet, prepared, quotedSources(quote), {
+        target: session.target, notifySettlement: Boolean(events.onSettled), notifyFunds: Boolean(events.onFundsReceived),
+      }, assertActive, (label) => { if (alive.current) setBusy(label) })
     } catch (e) {
       const code = (e as { code?: number })?.code
       if (alive.current && prepared.chainActions.some((a) => a.submitMethod === 'wallet_sendCalls') &&
@@ -298,7 +290,8 @@ function Connected({ api, wallet, provider, events, archived }: {
         throw new Error('This wallet operation is still being tracked.')
       }
       return undefined
-    })
+    }, !expired && 'ifPending')
+    archived()
     setQuote(undefined); setAttempt(undefined); setSelected({}); setBatchRefused(false)
     await load()
   }
@@ -321,7 +314,9 @@ function Connected({ api, wallet, provider, events, archived }: {
             {network?.explorerUrl?.startsWith('https://') ? <a href={network.explorerUrl.replace(/\/$/, '') + '/tx/' + hash} target="_blank" rel="noreferrer" title={hash}>{short(hash)}</a> : <code title={hash}>{short(hash)}</code>}</div>)}
         </div>
       })}</div>
-      {attempt.status?.settledOutputs.map((out, index) => <p key={index}>{out.amountBasis === 'estimated' ? 'Estimated delivery' : 'Received'} · {out.amount} {out.symbol}</p>)}
+      {expired && <p className="sw-subtitle">Receipt tracking expired. Check your destination wallet.</p>}
+      {confirming && <p className="sw-subtitle">Verifying the exact amount on the destination network…</p>}
+      {confirmed ? <p>Received · {confirmed.amount} {confirmed.symbol}</p> : attempt.status?.settledOutputs.map((out, index) => <p key={index}>{out.amountBasis === 'estimated' ? 'Estimated delivery' : 'Received'} · {out.amount} {out.symbol}</p>)}
       {attempt.notice && <p className="sw-subtitle">{attempt.notice}</p>}
       {ambiguous && <div className="sw-recover"><label>{ambiguous.requestId ? 'Batch ID from your wallet' : 'On-chain transaction hash from your wallet'} <input value={recoveryHash} onChange={(e) => setRecoveryHash(e.target.value.trim())} placeholder="0x…" /></label>
         <button type="button" disabled={!!busy || (ambiguous.requestId ? !recoveryHash || recoveryHash.length > 255 : !/^0x[\da-f]{64}$/i.test(recoveryHash))} onClick={() => void run('Reporting…', async () => {
