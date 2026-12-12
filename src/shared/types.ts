@@ -638,3 +638,29 @@ export interface WebhookPayload {
   perChainStatus: PerChainStatus[]
   settledOutputs: SettledOutput[]
 }
+
+export interface WidgetQuoteToken {
+  chainId: number
+  address: string
+  decimals: number
+}
+
+/** Public quote inputs. Amounts are exact positive integers in token base units. */
+export interface WidgetQuoteContext {
+  widgetId: string
+  origin: string
+  walletAddress: string
+  sessionId: string
+  requestId: string
+  target: WidgetQuoteToken
+  sources: Array<WidgetQuoteToken & { amount: string }>
+}
+
+export interface WidgetQuoteAuthorization {
+  /** Opaque partner reference, visible to the browser. Do not include personal data. */
+  depositId: string
+  feeBps: number
+  /** Unix epoch milliseconds. */
+  expiresAt: number
+  signature: string
+}

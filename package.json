@@ -48,7 +48,7 @@
     "test:widget:browser": "npm run build:widget && node scripts/check-widget.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "check:examples": "node --check examples/backend.js && node --check examples/frontend.js",
+    "check:examples": "node --check examples/backend.js && node --check examples/frontend.js && node --check examples/widget-authorization.js",
     "prepublishOnly": "npm run typecheck && npm run test && npm run check:examples && npm run build"
   },
   "keywords": [

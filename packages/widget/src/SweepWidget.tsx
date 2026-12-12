@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { decimalToRawUnits, readWalletBatchEvidence, readWalletCapabilities } from '../../../src/browser/index.js'
+import type { WidgetQuoteAuthorization, WidgetQuoteContext } from '../../../src/shared/types.js'
+import { signedQuote } from './quoteAuthorization.js'
 import { WidgetApi } from './api.js'
 import type { Asset, Prepared, Selection, Session, WidgetProvider, WidgetQuote } from './api.js'
 import { useSweepEvents } from './events.js'
@@ -13,6 +15,8 @@ import './styles.css'
 export interface SweepWidgetProps extends SweepEvents {
   /** Public ID issued for the partner, embedding origins and destination asset. */
   widgetId: string
+  /** Required only for signed fees. Request a new approval from your server on every quote, even for zero. */
+  getQuoteAuthorization?: (context: WidgetQuoteContext) => Promise<WidgetQuoteAuthorization>
   /** EIP-1193 provider from the host wallet. Omit to use window.ethereum. */
   provider?: WidgetProvider | null
   /** Origin of the configured Sweep runtime, including the port for local development. */
@@ -228,7 +232,18 @@ function Connected({ api, wallet, provider, events, archived }: {
       assertActive()
       setSession(activeSession)
     }
-    const result = await api.request<WidgetQuote>('quote', activeSession.token, { sources }, nonce())
+    let result: WidgetQuote
+    if (activeSession.feeMode === 'signed') {
+      if (!events.getQuoteAuthorization) throw new Error('This widget requires fee approval from the partner server.')
+      result = await signedQuote(api, activeSession, sources, events.widgetId, wallet, events.getQuoteAuthorization, async () => {
+        assertActive()
+        if (await currentAccount(provider) !== wallet) throw new Error('Reconnect the wallet that requested this quote.')
+        assertActive()
+      })
+    } else {
+      if (events.getQuoteAuthorization) throw new Error('Signed fees are not enabled for this widget.')
+      result = await api.request<WidgetQuote>('quote', activeSession.token, { sources }, nonce())
+    }
     assertActive()
     if (result.quoteStatus !== 'ready' || !result.selectedPlan?.isFullPlan) throw new Error(result.failedSources[0]?.reason || 'No complete route for this selection. Try fewer assets.')
     const legs = result.selectedPlan.legs
@@ -338,6 +353,8 @@ function Connected({ api, wallet, provider, events, archived }: {
       <span>Send {a.symbol}<small className="sw-network">{assets.find((asset) => asset.chainId === a.chainId)?.chainName ?? 'Chain ' + a.chainId}</small></span>
       <strong>{a.allocatedAmount}</strong></div>))}
       <div className="sw-detail"><span>Minimum received</span><strong>{leg.summary.minimumOutputAmount ?? 'Unavailable'} {session.target.symbol}</strong></div>
+      {quote.feeBps != null && (quote.feeBps > 0 || session.feeMode === 'signed') &&
+        <div className="sw-detail"><span>Partner fee</span><strong>{quote.feeBps / 100}%</strong></div>}
       {leg.summary.totalFeeUsd != null && <div className="sw-detail"><span>Estimated fees</span><strong>{usd.format(leg.summary.totalFeeUsd)}</strong></div>}
       {leg.summary.totalLossUsd != null && leg.summary.totalLossUsd > 0 && <div className="sw-detail"><span>Estimated total loss</span><strong>{usd.format(leg.summary.totalLossUsd)}</strong></div>}
       <div className="sw-detail"><span>Route</span><strong>{leg.provider}</strong></div>

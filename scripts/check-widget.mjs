@@ -26,7 +26,7 @@ await server.listen()
 let browser
 try {
   browser = await chromium.launch({ executablePath, headless: true })
-  for (const mode of ['atomic', 'lost-batch', 'sequential', 'safe', 'decline', 'switch-account', 'unsupported', 'remaining', 'approval-expired', 'offchain-failure', 'report-outage',
+  for (const mode of ['signed', 'signed-zero', 'signed-no-callback', 'signed-mismatch', 'atomic', 'lost-batch', 'sequential', 'safe', 'decline', 'switch-account', 'unsupported', 'remaining', 'approval-expired', 'offchain-failure', 'report-outage',
     'wrong-domain', 'wrong-plan', 'extra-field', 'expired-auth', 'settled-only', 'callbacks', 'archive', 'two-tabs',
     'bad-proof', 'bad-status', 'failed', 'funds-account-change', 'deposit-example',
     'delayed-funds', 'expired-funds']) {
@@ -108,6 +108,14 @@ async function exercise(context, mode) {
   }, { wallet, hashes, mode, observing })
   let sequence = 0, expectedCount = 0, activeSources = [], outages = 0
   const withRemainder = ['remaining','approval-expired'].includes(mode)
+  const signed = mode.startsWith('signed')
+  const feeBps = mode === 'signed-zero' ? 0 : 5
+  const approvals = []
+  const approval = { depositId: 'test-deposit', feeBps, expiresAt: Date.now() + 90_000, signature: 'a'.repeat(64) }
+  await context.route('**/api/widget-authorization', async route => {
+    approvals.push(route.request().postDataJSON())
+    await route.fulfill({ json: approval })
+  })
   const displayed = mode === 'remaining' ? [selection, second] : [selection]
   await context.route('**/api/widget/v1/**', async (route) => {
     const req = route.request(), op = new URL(req.url()).pathname.split('/').pop()
@@ -116,12 +124,16 @@ async function exercise(context, mode) {
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
     requests.push({ op, body, key: req.headers()['idempotency-key'] })
     let json
-    if (op === 'sessions') json = { walletAddress: wallet.toLowerCase(), token: 'session', tokenExpiresAt: future(), target }
+    if (op === 'quote-context') json = {
+      widgetId: 'partner-wallet', origin: new URL(server.resolvedUrls.local[0]).origin, sessionId: 'sid', requestId: 'rid',
+      walletAddress: wallet.toLowerCase(), target, sources: [{ ...selection, amount: selection.rawAmount }], token: 'private',
+    }
+    if (op === 'sessions') json = { feeMode: signed ? 'signed' : 'free', walletAddress: wallet.toLowerCase(), token: 'session', tokenExpiresAt: future(), target }
     if (op === 'balances') json = { balances: displayed }
     if (op === 'quote') {
       sequence++
       activeSources = displayed.filter((s) => body.sources.some((input) => input.address === s.address))
-      json = { intentSessionId: 'q' + sequence, token: 'quote', expiresAt: future(), quoteStatus: 'ready', failedSources: [],
+      json = { feeBps: signed ? (mode === 'signed-mismatch' ? 3 : feeBps) : 0, intentSessionId: 'q' + sequence, token: 'quote', expiresAt: future(), quoteStatus: 'ready', failedSources: [],
         allocationPlan: { legs: [{ sourceAllocations: activeSources.map((s) => ({ ...s, allocatedAmount: s.displayAmount, allocatedRawAmount: s.rawAmount })) }] },
         selectedPlan: { isFullPlan: true, legs: [{ target: { ...target, targetToken: target }, provider: 'relay',
           summary: { expectedOutputAmount: '25.21', minimumOutputAmount: '25.10', totalFeeUsd: 0.1 } }] } }
@@ -194,12 +206,35 @@ async function exercise(context, mode) {
     }
     await route.fulfill({ json, headers })
   })
-  await page.goto(server.resolvedUrls.local[0] + (mode === 'deposit-example' ? '?deposit' : ''))
+  await page.goto(server.resolvedUrls.local[0] + (mode === 'deposit-example' ? '?deposit' : signed && mode !== 'signed-no-callback' ? '?signed' : ''))
   await page.getByRole('button', { name: 'Connect wallet' }).click()
   await page.getByRole('checkbox').first().waitFor()
   for (const checkbox of await page.getByRole('checkbox').all()) await checkbox.check()
   if (mode === 'sequential') await page.getByRole('textbox', { name: 'Amount of TEST on Ethereum' }).fill(selection.displayAmount)
   await page.getByRole('button', { name: 'Review sweep' }).click()
+  if (signed) {
+    if (mode === 'signed-no-callback') {
+      await page.getByRole('alert').filter({ hasText: /requires fee approval/ }).waitFor()
+      assert.equal(requests.some(r => r.op === 'quote'), false)
+      return
+    }
+    if (mode === 'signed-mismatch') {
+      await page.getByRole('alert').filter({ hasText: /partner fee changed/ }).waitFor()
+      assert.equal(requests.some(r => r.op === 'prepare'), false)
+      return
+    }
+    await page.getByRole('button', { name: 'Confirm in wallet' }).waitFor()
+    assert.equal(approvals.length, 1)
+    assert.deepEqual(approvals[0].sources, [{ chainId: 1, address: token, decimals: 18, amount: selection.rawAmount }])
+    assert.equal('token' in approvals[0], false)
+    const sent = requests.find(r => r.op === 'quote')
+    assert.deepEqual(sent.body.authorization, approval)
+    assert.equal(sent.key, 'rid')
+    assert.equal(sent.body.sources[0].amount, selection.rawAmount)
+    await page.getByText(feeBps / 100 + '%', { exact: true }).waitFor()
+    return
+  }
+  await page.getByRole('button', { name: 'Confirm in wallet' }).waitFor()
   const quoted = requests.find((q) => q.op === 'quote')
   assert.equal(quoted.body.sources[0].amount, mode === 'sequential' ? selection.rawAmount : 'max')
   assert.ok(quoted.key)

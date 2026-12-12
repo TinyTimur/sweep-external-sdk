@@ -16,8 +16,8 @@ export interface Asset {
   logoUrl: string | null
 }
 export type Target = Pick<Asset, 'chainId' | 'chainName' | 'address' | 'symbol' | 'decimals'>
-export type Session = { walletAddress: string; token: string; tokenExpiresAt: string; target: Target }
-export type WidgetQuote = QuoteResponse & { token: string }
+export type Session = { feeMode?: 'fixed' | 'signed' | 'free'; walletAddress: string; token: string; tokenExpiresAt: string; target: Target }
+export type WidgetQuote = QuoteResponse & { token: string; feeBps?: number }
 export type Prepared = PrepareResponse & {
   statusToken?: string
   token: string

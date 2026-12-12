@@ -14,4 +14,6 @@ export type {
   WebhookVerifyInput,
   WebhookVerifyResult,
 } from './webhook.js'
+export { signWidgetQuote } from './widgetQuote.js'
+export type { WidgetQuotePolicy } from './widgetQuote.js'
 export * from '../shared/index.js'
