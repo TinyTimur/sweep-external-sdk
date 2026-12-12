@@ -1,4 +1,4 @@
-import { ensureChain, executeChainAction, readWalletBatchEvidence, signAuthorization, waitForReceipt } from '../../../src/browser/index.js'
+import { ensureChain, executeChainAction, readWalletBatchEvidence, signAuthorization, verifyPreparedCalls, waitForReceipt } from '../../../src/browser/index.js'
 import type { ChainAction, ChainMetadata, WalletAuthorizationEvidence } from '../../../src/browser/index.js'
 import type { Prepared, Selection, Status, WidgetApi, WidgetProvider } from './api.js'
 import { WidgetApiError } from './api.js'
@@ -68,6 +68,7 @@ async function signAttempt(p: WidgetProvider, wallet: string, prepared: Prepared
       auth.message.attemptId !== prepared.attemptId || auth.message.intentSessionId !== prepared.intentSessionId) {
     throw new Error('Prepared authorization does not match this wallet or intent.')
   }
+  await verifyPreparedCalls(prepared)
   const isContract = prepared.networks.some((c) => c.contract)
   const signatures: Record<string, string> = {}
   const chains = isContract ? prepared.networks : prepared.networks.slice(0, 1)
@@ -104,10 +105,11 @@ async function requireGas(p: WidgetProvider, wallet: string, action: ChainAction
 
 export async function deliverPending(api: WidgetApi, key: string, id: string) {
   const record = await journal(key)
-  if (!record || record.id !== id || !record.authorization) return
+  if (!record || record.id !== id || (!record.reportToken && !record.authorization)) return
   for (const item of record.pending) {
-    await api.request('submitted', record.prepared.token, { walletAuthorization: record.authorization,
-      contractProof: record.contractProof, chainResults: [item.result] }, item.key)
+    await api.request('submitted', record.reportToken ?? record.prepared.token, {
+      ...(record.reportToken ? {} : { walletAuthorization: record.authorization, contractProof: record.contractProof }),
+      chainResults: [item.result] }, item.key)
     await updateAttempt(key, id, (latest) => { latest.pending = latest.pending.filter((event) => event.key !== item.key) })
   }
 }
@@ -130,18 +132,33 @@ async function resolveContractTransaction(p: WidgetProvider, chainId: number, re
 }
 
 export async function executePrepared(api: WidgetApi, p: WidgetProvider, key: string, wallet: string,
-  prepared: Prepared, sources: Selection[], active: () => void, progress: (message: string) => void) {
+  response: Prepared, sources: Selection[], active: () => void, progress: (message: string) => void) {
+  // Retain a private snapshot across asynchronous signature and wallet prompts.
+  const prepared = structuredClone(response)
   assertFresh(prepared)
   const id = prepared.attemptId
   await journal(key, (existing) => {
     if (existing) throw new Error('An existing attempt is being tracked for this wallet.')
-    return { key, id, wallet, prepared, sources, pending: [], chains: prepared.chainActions.map(({ chainId }) => ({ chainId, txHashes: [] })) }
+    // Recovery only needs the approval prefix and call positions. Never store
+    // provider swap payloads, the signing grant or the typed challenge.
+    const chainActions = prepared.chainActions.map(action => ({
+      ...action, calls: null, transactions: action.transactions?.map(tx => ({
+        ...tx, data: /^0x095ea7b3[\da-f]{128}$/i.test(tx.data) ? tx.data : '0x',
+      })) ?? null,
+    }))
+    return { key, id, wallet, prepared: { ...prepared, token: '', walletAuthorization: null, chainActions },
+      sources, pending: [], chains: prepared.chainActions.map(({ chainId }) => ({ chainId, txHashes: [] })) }
   })
   try {
     progress('Sign the Sweep authorization in your wallet')
     const authorization = await signAttempt(p, wallet, prepared, active)
-    const { contractProof } = await api.request<{ contractProof: unknown }>('authorize', prepared.token, { walletAuthorization: authorization })
-    await updateAttempt(key, id, (record) => { record.authorization = authorization; record.contractProof = contractProof })
+    const grant = await api.request<{ authorized: boolean; reportToken: string; reportTokenExpiresAt: string }>(
+      'authorize', prepared.token, { walletAuthorization: authorization })
+    if (!grant.authorized || !grant.reportToken || !prepared.statusToken) throw new Error('Sweep could not authorize reporting.')
+    await updateAttempt(key, id, record => {
+      record.reportToken = grant.reportToken
+      record.reportTokenExpiresAt = grant.reportTokenExpiresAt
+    })
     for (const action of prepared.chainActions) {
       const chainId = action.chainId
       active()
@@ -232,7 +249,7 @@ export async function syncAttempt(api: WidgetApi, p: WidgetProvider, record: Sav
       if (mined) await addEvidence(key, id, chain.chainId, undefined, [mined])
     }
     const batch = chain.bundleId ?? chain.requestId
-    if (!batch || chain.offchainFailed || !record.authorization) continue
+    if (!batch || chain.offchainFailed || (!record.reportToken && !record.authorization)) continue
     try {
       const { status, txHashes } = await readWalletBatchEvidence(p, chain.chainId, batch)
       if (status === 400 && !txHashes.length) {
@@ -251,13 +268,21 @@ export async function syncAttempt(api: WidgetApi, p: WidgetProvider, record: Sav
   }
   if (!record.reportingClosed) {
     try { await deliverPending(api, key, id) } catch (error) {
-      if (!(error instanceof WidgetApiError) || error.code !== 'execution_attempt_expired') throw error
+      if (!(error instanceof WidgetApiError) || (error.code !== 'execution_attempt_expired' &&
+          !(error.code === 'widget_access_invalid' && Date.parse(record.reportTokenExpiresAt ?? '') <= Date.now()))) throw error
       await updateAttempt(key, id, (latest) => {
         latest.reportingClosed = true
         latest.notice = 'The Sweep reporting window closed. Check the transaction hashes in your wallet for their on-chain outcome.'
       })
     }
   }
-  const status = await api.request<Status>('status', prepared.token)
-  return updateAttempt(key, id, (latest) => { latest.status = status })
+  const status = await api.request<Status>('status', prepared.statusToken ?? prepared.token)
+  return updateAttempt(key, id, latest => {
+    latest.status = status
+    if (terminal(status.status) && (!latest.pending.length || latest.reportingClosed)) {
+      delete latest.reportToken
+      delete latest.authorization
+      delete latest.contractProof
+    }
+  })
 }

@@ -16,6 +16,7 @@ import {
   readWalletBatchEvidence,
   ensureChain,
   signAuthorization,
+  verifyPreparedCalls,
   executeChainAction,
   waitForReceipt,
 } from 'sweep-external-sdk/browser'
@@ -93,6 +94,7 @@ export async function runSweep(provider, address, intent, { onStatus = () => {} 
   onStatus({ step: 'prepared', attemptId: prepared.attemptId })
 
   // 3. Sign the EIP-712 authorization exactly as returned.
+  await verifyPreparedCalls(prepared)
   const { signature } = await signAuthorization(provider, address, prepared.walletAuthorization)
 
   // 4. Execute every chain action in order, reporting evidence as it appears.

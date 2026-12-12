@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +23,8 @@ await server.listen()
 let browser
 try {
   browser = await chromium.launch({ executablePath, headless: true })
-  for (const mode of ['atomic', 'lost-batch', 'sequential', 'safe', 'decline', 'switch-account', 'unsupported', 'remaining', 'approval-expired', 'offchain-failure', 'report-outage']) {
+  for (const mode of ['atomic', 'lost-batch', 'sequential', 'safe', 'decline', 'switch-account', 'unsupported', 'remaining', 'approval-expired', 'offchain-failure', 'report-outage',
+    'wrong-domain', 'wrong-plan', 'extra-field', 'expired-auth']) {
     const context = await browser.newContext({ viewport: { width: 375, height: 800 } })
     try { await exercise(context, mode); console.log('Passed ' + mode) } finally { await context.close() }
   }
@@ -112,7 +114,23 @@ async function exercise(context, mode) {
         walletAuthorization: { domain: { name: 'Sweep External Intent', version: '1' }, types: {}, primaryType: 'SweepExecutionAuthorization',
           message: { wallet: wallet.toLowerCase(), recipient: wallet.toLowerCase(), attemptId: 'a' + sequence, intentSessionId: 'q' + sequence } } }
     }
-    if (op === 'authorize') json = { contractProof: mode === 'safe' ? { proof: 'test' } : null }
+    if (op === 'prepare') {
+      const fieldNames = ['partnerId','intentSessionId','attemptId','wallet','recipient','executionCommitment','nonce','expiresAt']
+      const fieldTypes = ['string','string','string','address','string','bytes32','bytes32','uint256']
+      const action = json.chainActions[0], batch = action.submitMethod === 'wallet_sendCalls'
+      const tuples = (batch ? action.calls : action.transactions).map(c => [c.to.toLowerCase(), c.data, '0', batch ? null : c.gas])
+      json.preparedDigest = '1'.repeat(64)
+      const commitment = JSON.stringify(['sweep-wallet-calls-v1',json.preparedDigest,[[1,action.submitMethod,action.atomicRequired,tuples]]])
+      json.statusToken = 'status-' + sequence
+      json.walletAuthorization.types = { SweepExecutionAuthorization: fieldNames.map((name,i) => ({name,type:fieldTypes[i]})) }
+      Object.assign(json.walletAuthorization.message, { partnerId:'test', executionCommitment:'0x' + createHash('sha256').update(commitment).digest('hex'),
+        nonce:'0x' + '2'.repeat(64), expiresAt:String(Math.floor(Date.now()/1000) + 3600) })
+      if (mode === 'wrong-domain') json.walletAuthorization.domain.version = '2'
+      if (mode === 'extra-field') json.walletAuthorization.message.unexpected = 'extra'
+      if (mode === 'expired-auth') json.walletAuthorization.message.expiresAt = '1'
+      if (mode === 'wrong-plan') action.transactions[0].value = '1'
+    }
+    if (op === 'authorize') json = { authorized: true, reportToken: 'report-' + sequence, reportTokenExpiresAt: future() }
     if (op === 'submitted') {
       if (mode === 'report-outage' && outages++ < 2) return route.fulfill({ status: 503, headers, json: { code: 'unavailable' } })
       reports.push(body); json = {}
@@ -138,6 +156,12 @@ async function exercise(context, mode) {
   }
   await page.getByRole('button', { name: 'Confirm in wallet' }).click()
   const methods = () => walletCalls.map((c) => c.method)
+  if (['wrong-domain', 'wrong-plan', 'extra-field', 'expired-auth'].includes(mode)) {
+    await page.getByRole('alert').filter({ hasText: /authorization/i }).waitFor()
+    assert.equal(methods().some(method => ['eth_signTypedData_v4','wallet_sendCalls','eth_sendTransaction'].includes(method)), false)
+    assert.equal(requests.some(r => r.op === 'authorize'), false)
+    return
+  }
   if (withRemainder) {
     await page.getByRole('button', { name: 'Review remaining assets' }).click()
     await page.getByRole('heading', { name: 'Review sweep' }).waitFor()

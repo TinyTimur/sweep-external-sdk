@@ -19,6 +19,7 @@ export type Target = Pick<Asset, 'chainId' | 'chainName' | 'address' | 'symbol' 
 export type Session = { walletAddress: string; token: string; tokenExpiresAt: string; target: Target }
 export type WidgetQuote = QuoteResponse & { token: string }
 export type Prepared = PrepareResponse & {
+  statusToken?: string
   token: string
   networks: Array<{ chainId: number; network: ChainMetadata | null; contract: boolean }>
 }

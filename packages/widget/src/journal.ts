@@ -16,6 +16,8 @@ export interface SavedAttempt {
   wallet: string
   prepared: Prepared
   sources?: Selection[]
+  reportToken?: string
+  reportTokenExpiresAt?: string
   authorization?: WalletAuthorizationEvidence
   contractProof?: unknown
   reportingClosed?: boolean
@@ -58,7 +60,13 @@ export async function journal(key: string, mutate?: (record: SavedAttempt | unde
         value = mutate(value)
         if (value) store.put(value)
         else {
-          if (previous && archiveOnRelease) store.put({ ...previous, key: key + '#' + previous.id })
+          if (previous && archiveOnRelease) {
+            const archived = { ...previous, key: key + '#' + previous.id, prepared: { ...previous.prepared, token: '' } }
+            delete archived.authorization
+            delete archived.contractProof
+            delete archived.reportToken
+            store.put(archived)
+          }
           store.delete(key)
         }
       } catch (error) { failure = error; tx.abort() }

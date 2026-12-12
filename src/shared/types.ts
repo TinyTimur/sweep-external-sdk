@@ -459,6 +459,7 @@ export interface PrepareResponse {
    */
   evidenceDeadlineAt?: string
   chainActions: ChainAction[]
+  preparedDigest?: string
   walletAuthorization?: WalletAuthorization | null
 }
 
@@ -572,6 +573,8 @@ export interface PerChainStatus {
   atomicRequired: boolean
   status: string
   txHashes: string[]
+  reportedTxHashes?: string[]
+  verifiedSourceTxHashes?: string[]
   bundleId: string | null
   legs: StatusLeg[]
 }

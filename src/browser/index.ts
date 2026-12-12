@@ -78,37 +78,59 @@ export async function ensureChain(
   }
 }
 
-/**
- * Sign the prepared EIP-712 authorization with eth_signTypedData_v4.
- * The EIP712Domain declaration is built from the fields the returned domain
- * actually carries; no returned value is modified.
- */
+const authorizationFields = [
+  ['partnerId', 'string'], ['intentSessionId', 'string'], ['attemptId', 'string'],
+  ['wallet', 'address'], ['recipient', 'string'], ['executionCommitment', 'bytes32'],
+  ['nonce', 'bytes32'], ['expiresAt', 'uint256'],
+] as const
+
+/** Verify the ordered calls against the commitment in the wallet challenge. */
+export async function verifyPreparedCalls(prepared: {
+  preparedDigest?: string; chainActions: ChainAction[]; walletAuthorization?: WalletAuthorization | null
+}): Promise<void> {
+  const { preparedDigest, chainActions, walletAuthorization } = prepared
+  const invalid = () => new Error('The prepared calls do not match the Sweep authorization.')
+  if (!preparedDigest || !/^[0-9a-f]{64}$/.test(preparedDigest) || !walletAuthorization || !chainActions.length) throw invalid()
+  const plan = chainActions.map(action => {
+    const batch = action.submitMethod === 'wallet_sendCalls'
+    const calls = batch ? action.calls : action.transactions
+    if ((!batch && action.submitMethod !== 'sendTransaction') || !Number.isSafeInteger(action.chainId) ||
+        action.chainId < 1 || !calls?.length || calls.length !== action.transactionCount ||
+        (batch ? action.transactions != null : action.calls != null) || action.atomicRequired !== batch) throw invalid()
+    return [action.chainId, action.submitMethod, action.atomicRequired, calls.map(call => {
+      if (!/^0x[0-9a-f]{40}$/i.test(call.to) || !/^0x(?:[\da-f]{2})*$/i.test(call.data || '0x')) throw invalid()
+      const gas = 'gas' in call ? call.gas as string | null : null
+      if (BigInt(call.value ?? 0) < 0n || (gas != null && BigInt(gas) <= 0n)) throw invalid()
+      return [call.to.toLowerCase(), (call.data || '0x').toLowerCase(), BigInt(call.value ?? 0).toString(),
+        batch || gas == null ? null : BigInt(gas).toString()]
+    })]
+  })
+  const bytes = new TextEncoder().encode(JSON.stringify(['sweep-wallet-calls-v1', preparedDigest, plan]))
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('')
+  if (walletAuthorization.message.executionCommitment !== '0x' + digest) throw invalid()
+}
+
 export async function signAuthorization(
   provider: Eip1193Provider,
   address: string,
   authorization: WalletAuthorization
 ): Promise<{ signature: string }> {
-  const domain = authorization.domain
-  const typedData = {
-    domain,
-    types: {
-      EIP712Domain: [
-        ...(domain?.name !== undefined ? [{ name: 'name', type: 'string' }] : []),
-        ...(domain?.version !== undefined
-          ? [{ name: 'version', type: 'string' }]
-          : []),
-        ...(domain?.chainId !== undefined
-          ? [{ name: 'chainId', type: 'uint256' }]
-          : []),
-        ...(domain?.verifyingContract !== undefined
-          ? [{ name: 'verifyingContract', type: 'address' }]
-          : []),
-      ],
-      ...authorization.types,
-    },
-    primaryType: authorization.primaryType,
-    message: authorization.message,
+  const primaryType = 'SweepExecutionAuthorization'
+  const { domain, types, message } = authorization
+  const fields = authorizationFields.map(([name, type]) => ({ name, type }))
+  const returned = types?.[primaryType]
+  if (authorization.primaryType !== primaryType || !domain || Object.keys(domain).length !== 2 ||
+      domain.name !== 'Sweep External Intent' || domain.version !== '1' || Object.keys(types ?? {}).length !== 1 ||
+      !Array.isArray(returned) || returned.length !== fields.length ||
+      fields.some((f, i) => returned[i]?.name !== f.name || returned[i]?.type !== f.type || Object.keys(returned[i]!).length !== 2) ||
+      !message || Object.keys(message).length !== fields.length || fields.some(f => typeof message[f.name] !== 'string' || !message[f.name]) ||
+      !/^0x[\da-f]{40}$/i.test(address) || message.wallet.toLowerCase() !== address.toLowerCase() ||
+      !/^0x[\da-f]{64}$/i.test(message.executionCommitment) || !/^0x[\da-f]{64}$/i.test(message.nonce) ||
+      !/^\d{1,20}$/.test(message.expiresAt) || BigInt(message.expiresAt) <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new Error('Invalid or expired Sweep wallet authorization.')
   }
+  const typedData = { domain: { name: domain.name, version: domain.version }, primaryType, message,
+    types: { EIP712Domain: [{ name: 'name', type: 'string' }, { name: 'version', type: 'string' }], [primaryType]: fields } }
   const signature = (await provider.request({
     method: 'eth_signTypedData_v4',
     params: [address, JSON.stringify(typedData)],
