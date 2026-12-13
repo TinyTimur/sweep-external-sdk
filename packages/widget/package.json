@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/TinyTimur/sweep-external-sdk.git", "directory": "packages/widget" },
-  "files": ["dist", "LICENSE"],
+  "files": ["dist", "LICENSE", "LICENSE-Inter.txt"],
   "sideEffects": ["**/*.css"],
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },

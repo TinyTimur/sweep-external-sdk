@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { Frame, Header, type Presentation } from './Frame.js'
+import { AssetPicker } from './AssetPicker.js'
+import { assetKey, short, usd, Icon, NetworkIcon, TokenIcon } from './visuals.js'
 import { decimalToRawUnits, readWalletBatchEvidence, readWalletCapabilities } from '../../../src/browser/index.js'
 import type { WidgetQuoteAuthorization, WidgetQuoteContext } from '../../../src/shared/types.js'
 import { signedQuote } from './quoteAuthorization.js'
@@ -12,7 +14,7 @@ import type { SavedAttempt } from './journal.js'
 import { currentAccount, executePrepared, finished, remainingSources, syncAttempt } from './wallet.js'
 import './styles.css'
 
-export interface SweepWidgetProps extends SweepEvents {
+export type SweepWidgetProps = SweepEvents & Presentation & {
   /** Public ID issued for the partner, embedding origins and destination asset. */
   widgetId: string
   /** Required only for signed fees. Request a new approval from your server on every quote, even for zero. */
@@ -25,9 +27,6 @@ export interface SweepWidgetProps extends SweepEvents {
   onConnect?: () => void | Promise<void>
 }
 
-const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })
-const assetKey = (a: Pick<Asset, 'chainId' | 'address'>) => a.chainId + ':' + a.address.toLowerCase()
-const short = (value: string) => value.slice(0, 6) + '…' + value.slice(-4)
 const message = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong. Please retry.'
 const nonce = () => crypto.randomUUID()
 
@@ -36,17 +35,11 @@ function quotedSources(quote: WidgetQuote): Selection[] {
     ({ chainId: a.chainId, address: a.address.toLowerCase(), amount: a.allocatedRawAmount })))
 }
 
-function Shell({ account, children }: { account?: string; children: ReactNode }) {
-  return <section className="sw-widget" aria-label="Sweep wallet consolidation">
-    <header className="sw-header">
-      <span className="sw-brand"><i aria-hidden="true" />Sweep</span>
-      {account && <span className="sw-address" title={account}><i aria-hidden="true" />{short(account)}</span>}
-    </header>
-    {children}
-  </section>
+export function SweepWidget(props: SweepWidgetProps) {
+  return <Frame presentation={props}><Flow {...props} /></Frame>
 }
 
-export function SweepWidget(props: SweepWidgetProps) {
+function Flow(props: SweepWidgetProps) {
   const [injected, setInjected] = useState<WidgetProvider | null>(null)
   const [account, setAccount] = useState('')
   const [error, setError] = useState('')
@@ -75,7 +68,7 @@ export function SweepWidget(props: SweepWidgetProps) {
     return () => { active = false; provider.removeListener?.('accountsChanged', changed); provider.removeListener?.('disconnect', disconnected) }
   }, [provider])
 
-  if (account && provider) return <div className="sw-embed" key={api.base + '/' + account}>
+  if (account && provider) return <div className="sw-flow" key={api.base + '/' + account}>
     <Connected api={api} wallet={account} provider={provider} events={props} archived={() => setHistoryVersion((v) => v + 1)} />
     <EarlierSweeps api={api} wallet={account} provider={provider} revision={historyVersion} events={props} />
   </div>
@@ -88,10 +81,24 @@ export function SweepWidget(props: SweepWidgetProps) {
       else throw new Error('Open a wallet-enabled browser or connect a wallet in the host app.')
     } catch (e) { setError(message(e)) } finally { setConnecting(false) }
   }
-  return <Shell><h2>Consolidate assets</h2><p className="sw-subtitle">Bring tokens from your networks into one asset in your wallet.</p>
-    {error && <p role="alert" className="sw-error">{error}</p>}
-    <button className="sw-primary" type="button" disabled={connecting} onClick={() => void connect()}>{connecting ? 'Connecting…' : 'Connect wallet'}</button>
-  </Shell>
+  return <section className="sw-widget sw-welcome">
+    <Header title="Sweep tokens" />
+    <div className="sw-scroll sw-intro">
+      <div className="sw-orbit" aria-hidden="true">
+        <span className="sw-coin-logo" data-token="ETH" />
+        <span className="sw-coin-logo" data-token="USDC" />
+        <span className="sw-coin-logo" data-token="USDT" />
+      </div>
+      <h3>Connect your wallet</h3>
+      <p className="sw-subtitle">Choose tokens across networks and receive one asset in your wallet.</p>
+    </div>
+    <div className="sw-bottom">
+      {error && <p role="alert" className="sw-error">{error}</p>}
+      <button className="sw-primary" type="button" disabled={connecting} onClick={() => void connect()}>
+        <Icon name="wallet" />{connecting ? 'Connecting…' : 'Connect wallet'}
+      </button>
+    </div>
+  </section>
 }
 
 function EarlierSweeps({ api, wallet, provider, revision, events }: {
@@ -311,76 +318,104 @@ function Connected({ api, wallet, provider, events, archived }: {
     await load()
   }
   const alert = error && <p role="alert" className="sw-error">{error}</p>
-  const selectedCount = Object.keys(selected).length
   const remaining = quote ? Math.max(0, Math.ceil((Date.parse(quote.expiresAt) - clock) / 1000)) : 0
   const leg = quote?.selectedPlan?.legs[0]
   if (attempt) {
     const phase = attempt.chains.some((c) => c.offchainFailed) && completed ? 'failed' : attempt.status?.status ?? 'prepared'
     const ambiguous = attempt.chains.find((chain) => chain.sending !== undefined && !chain.offchainFailed)
     const clean = attempt.chains.every((chain) => !chain.bundleId && !chain.txHashes.length && chain.sending === undefined)
-    return <Shell account={wallet}><h2>{phase === 'settled' ? 'Assets consolidated' : 'Track your sweep'}</h2>
-      <p className="sw-subtitle" role="status">{({ prepared: 'Waiting for wallet evidence', wallet_submitted: 'Wallet submission received', provider_pending: 'Delivery in progress', settled: 'Delivery confirmed', failed: 'Execution failed', expired: 'Attempt expired' })[phase]}</p>
-      <div className="sw-rows">{attempt.chains.map((c) => {
-        const network = attempt.prepared.networks.find((n) => n.chainId === c.chainId)?.network
-        const state = attempt.status?.perChainStatus.find((p) => p.chainId === c.chainId)?.status
-        return <div key={c.chainId}><div className="sw-detail"><span>{network?.name ?? c.chainId}</span>
-          <strong>{c.offchainFailed ? 'Not sent' : state?.replaceAll('_', ' ') ?? (c.bundleId ? 'Batch sent' : c.txHashes.length ? 'Submitted' : 'Waiting')}</strong></div>
-          {c.txHashes.map((hash) => <div className="sw-detail" key={hash}><span>Transaction</span>
-            {network?.explorerUrl?.startsWith('https://') ? <a href={network.explorerUrl.replace(/\/$/, '') + '/tx/' + hash} target="_blank" rel="noreferrer" title={hash}>{short(hash)}</a> : <code title={hash}>{short(hash)}</code>}</div>)}
+    const failed = phase === 'failed' || phase === 'expired'
+    return <section className="sw-widget sw-tracking">
+      <Header title={phase === 'settled' ? 'Assets consolidated' : 'Track your sweep'} account={wallet} />
+      <div className="sw-scroll sw-progress">
+        <div className={'sw-result ' + (phase === 'settled' ? 'sw-success' : failed ? 'sw-failed' : 'sw-pending')}>
+          {phase === 'settled' ? <Icon name="check" size={28} /> : failed ? <Icon name="alert" size={28} /> : <i />}
         </div>
-      })}</div>
-      {expired && <p className="sw-subtitle">Receipt tracking expired. Check your destination wallet.</p>}
-      {confirming && <p className="sw-subtitle">Verifying the exact amount on the destination network…</p>}
-      {confirmed ? <p>Received · {confirmed.amount} {confirmed.symbol}</p> : attempt.status?.settledOutputs.map((out, index) => <p key={index}>{out.amountBasis === 'estimated' ? 'Estimated delivery' : 'Received'} · {out.amount} {out.symbol}</p>)}
-      {attempt.notice && <p className="sw-subtitle">{attempt.notice}</p>}
-      {ambiguous && <div className="sw-recover"><label>{ambiguous.requestId ? 'Batch ID from your wallet' : 'On-chain transaction hash from your wallet'} <input value={recoveryHash} onChange={(e) => setRecoveryHash(e.target.value.trim())} placeholder="0x…" /></label>
-        <button type="button" disabled={!!busy || (ambiguous.requestId ? !recoveryHash || recoveryHash.length > 255 : !/^0x[\da-f]{64}$/i.test(recoveryHash))} onClick={() => void run('Reporting…', async () => {
-          if (ambiguous.requestId) {
-            const evidence = await readWalletBatchEvidence(provider, ambiguous.chainId, recoveryHash)
-            await addEvidence(key, attempt.id, ambiguous.chainId, evidence.bundleId, evidence.txHashes)
-          } else await addEvidence(key, attempt.id, ambiguous.chainId, undefined, [recoveryHash])
-          setAttempt(await journal(key)); setRecoveryHash('')
-        })}>Report transaction</button></div>}
-      {(attempt.notice || Date.parse(attempt.prepared.expiresAt) <= clock) && remainingSources(attempt).length > 0 &&
-        <button className="sw-primary" type="button" disabled={!!busy} onClick={() => void run('Quoting remaining assets…', () => quoteRemaining(attempt))}>Review remaining assets</button>}
-      {alert}{(completed || clean) && <button className="sw-primary" type="button" disabled={!!busy} onClick={() => void run('Loading balances…', reset)}>Return to assets</button>}
-    </Shell>
+        <p className="sw-subtitle" role="status">{({ prepared: 'Waiting for wallet evidence', wallet_submitted: 'Wallet submission received', provider_pending: 'Delivery in progress', settled: 'Delivery confirmed', failed: 'Execution failed', expired: 'Attempt expired' })[phase]}</p>
+        <div className="sw-rows">{attempt.chains.map((c) => {
+          const network = attempt.prepared.networks.find((n) => n.chainId === c.chainId)?.network
+          const state = attempt.status?.perChainStatus.find((p) => p.chainId === c.chainId)?.status
+          return <div key={c.chainId}><div className="sw-detail"><span className="sw-track-chain"><NetworkIcon id={c.chainId} name={network?.name ?? String(c.chainId)} />{network?.name ?? c.chainId}</span>
+            <strong>{c.offchainFailed ? 'Not sent' : state?.replaceAll('_', ' ') ?? (c.bundleId ? 'Batch sent' : c.txHashes.length ? 'Submitted' : 'Waiting')}</strong></div>
+            {c.txHashes.map((hash) => <div className="sw-detail" key={hash}><span>Transaction</span>
+              {network?.explorerUrl?.startsWith('https://') ? <a href={network.explorerUrl.replace(/\/$/, '') + '/tx/' + hash} target="_blank" rel="noreferrer" title={hash}>{short(hash)}<Icon name="link" size={15} /></a> : <code title={hash}>{short(hash)}</code>}</div>)}
+          </div>
+        })}</div>
+        {expired && <p className="sw-subtitle">Receipt tracking expired. Check your destination wallet.</p>}
+        {confirming && <p className="sw-subtitle">Verifying the exact amount on the destination network…</p>}
+        {confirmed ? <p>Received · {confirmed.amount} {confirmed.symbol}</p> : attempt.status?.settledOutputs.map((out, index) => <p key={index}>{out.amountBasis === 'estimated' ? 'Estimated delivery' : 'Received'} · {out.amount} {out.symbol}</p>)}
+        {attempt.notice && <p className="sw-subtitle">{attempt.notice}</p>}
+        {ambiguous && <div className="sw-recover"><label>{ambiguous.requestId ? 'Batch ID from your wallet' : 'On-chain transaction hash from your wallet'} <input value={recoveryHash} onChange={(e) => setRecoveryHash(e.target.value.trim())} placeholder="0x…" /></label>
+          <button type="button" disabled={!!busy || (ambiguous.requestId ? !recoveryHash || recoveryHash.length > 255 : !/^0x[\da-f]{64}$/i.test(recoveryHash))} onClick={() => void run('Reporting…', async () => {
+            if (ambiguous.requestId) {
+              const evidence = await readWalletBatchEvidence(provider, ambiguous.chainId, recoveryHash)
+              await addEvidence(key, attempt.id, ambiguous.chainId, evidence.bundleId, evidence.txHashes)
+            } else await addEvidence(key, attempt.id, ambiguous.chainId, undefined, [recoveryHash])
+            setAttempt(await journal(key)); setRecoveryHash('')
+          })}>Report transaction</button></div>}
+      </div>
+      <div className="sw-bottom">
+        {(attempt.notice || Date.parse(attempt.prepared.expiresAt) <= clock) && remainingSources(attempt).length > 0 &&
+          <button className="sw-primary" type="button" disabled={!!busy} onClick={() => void run('Quoting remaining assets…', () => quoteRemaining(attempt))}>Review remaining assets</button>}
+        {alert}{(completed || clean) && <button className="sw-primary" type="button" disabled={!!busy} onClick={() => void run('Loading balances…', reset)}>Return to assets</button>}
+      </div>
+    </section>
   }
-  if (quote && leg && session) return <Shell account={wallet}><h2>Review sweep</h2>
-    <p className="sw-subtitle">You receive on {session.target.chainName}</p>
-    <div className="sw-amount">{leg.summary.expectedOutputAmount} <span>{leg.target.targetToken.symbol}</span></div>
-    <div className="sw-rows">{quote.allocationPlan.legs.flatMap((l) => l.sourceAllocations.map((a) => <div className="sw-detail" key={assetKey(a)}>
-      <span>Send {a.symbol}<small className="sw-network">{assets.find((asset) => asset.chainId === a.chainId)?.chainName ?? 'Chain ' + a.chainId}</small></span>
-      <strong>{a.allocatedAmount}</strong></div>))}
-      <div className="sw-detail"><span>Minimum received</span><strong>{leg.summary.minimumOutputAmount ?? 'Unavailable'} {session.target.symbol}</strong></div>
-      {quote.feeBps != null && (quote.feeBps > 0 || session.feeMode === 'signed') &&
-        <div className="sw-detail"><span>Partner fee</span><strong>{quote.feeBps / 100}%</strong></div>}
-      {leg.summary.totalFeeUsd != null && <div className="sw-detail"><span>Estimated fees</span><strong>{usd.format(leg.summary.totalFeeUsd)}</strong></div>}
-      {leg.summary.totalLossUsd != null && leg.summary.totalLossUsd > 0 && <div className="sw-detail"><span>Estimated total loss</span><strong>{usd.format(leg.summary.totalLossUsd)}</strong></div>}
-      <div className="sw-detail"><span>Route</span><strong>{leg.provider}</strong></div>
-      <div className="sw-detail"><span>Recipient</span><code className="sw-recipient">{wallet}</code></div></div>
-    <p className="sw-subtitle">Your wallet will request an authorization signature and confirm the transactions on each source network.</p>
-    {alert}<button type="button" className="sw-primary" disabled={!!busy} onClick={() => void run(remaining ? 'Preparing transactions…' : 'Refreshing quote…', remaining ? execute : async () => {
-      setQuote(await requestQuote(quotedSources(quote)))
-    })}>{busy || (remaining ? 'Confirm in wallet' : 'Refresh quote')}</button>
-    <button type="button" className="sw-link" disabled={!!busy} onClick={() => void run('Loading balances…', async () => { setQuote(undefined); await load() })}>Back to assets</button>
-  </Shell>
+  if (quote && leg && session) return <section className="sw-widget sw-review">
+    <Header title="Review sweep" account={wallet} confirming={!!busy}
+      back={() => void run('Loading balances…', async () => { setQuote(undefined); await load() })} />
+    <div className="sw-scroll sw-summary">
+      <div className="sw-hero">
+        <TokenIcon asset={session.target} />
+        <div>
+          <span>You receive on {session.target.chainName}</span>
+          <div className="sw-amount">{leg.summary.expectedOutputAmount} <span>{leg.target.targetToken.symbol}</span></div>
+        </div>
+      </div>
+      <div className="sw-send">
+        <h3>You send</h3>
+        {quote.allocationPlan.legs.flatMap((l) => l.sourceAllocations.map((a) => {
+          const asset = assets.find((item) => assetKey(item) === assetKey(a))
+          const chain = assets.find((item) => item.chainId === a.chainId)?.chainName ?? 'Chain ' + a.chainId
+          return <div className="sw-detail" key={assetKey(a)} title={a.address}>
+            {asset ? <TokenIcon asset={asset} /> : <NetworkIcon id={a.chainId} name={chain} />}
+            <span className="sw-token"><strong>{a.symbol}</strong><small>{chain}</small></span>
+            <strong>{a.allocatedAmount}</strong>
+          </div>
+        }))}
+      </div>
+      <div className="sw-rows">
+        <div className="sw-detail"><span>Minimum received</span><strong>{leg.summary.minimumOutputAmount ?? 'Unavailable'} {session.target.symbol}</strong></div>
+        {leg.summary.totalFeeUsd != null && <div className="sw-detail"><span>Estimated fees</span><strong>{usd.format(leg.summary.totalFeeUsd)}</strong></div>}
+        {leg.summary.totalLossUsd != null && leg.summary.totalLossUsd > 0 && <div className="sw-detail"><span>Estimated total loss</span><strong>{usd.format(leg.summary.totalLossUsd)}</strong></div>}
+        <div className="sw-detail"><span>Route</span><strong className="sw-provider">{leg.provider}</strong></div>
+        <div className="sw-detail"><span>Recipient</span><code className="sw-recipient">{wallet}</code></div>
+      </div>
+    </div>
+    <div className="sw-bottom">
+      <div className="sw-confirm-meta">
+        {quote.feeBps != null && (quote.feeBps > 0 || session.feeMode === 'signed') &&
+          <span className="sw-partner-fee">Partner fee <strong>{quote.feeBps / 100}%</strong></span>}
+        <span className="sw-expiry"><Icon name="clock" size={15} />
+          {remaining ? 'Quote expires in ' + Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0') : 'Quote expired'}
+        </span>
+      </div>
+      <p className="sw-subtitle">Sign the authorization, then confirm the transactions on each source network.</p>
+      {alert}
+      <button type="button" className="sw-primary" disabled={!!busy}
+        onClick={() => void run(remaining ? 'Preparing transactions…' : 'Refreshing quote…', remaining ? execute : async () => {
+          setQuote(await requestQuote(quotedSources(quote)))
+        })}>
+        {busy || (remaining ? 'Confirm in wallet' : 'Refresh quote')}
+      </button>
+    </div>
+  </section>
   const candidates = assets.filter((a) => !(a.address === session?.target.address && a.chainId === session.target.chainId))
-  return <Shell account={wallet}><h2>Consolidate assets</h2>
-    {session && <div className="sw-target"><span>Receive in your wallet</span><strong>{session.target.symbol} <small>on {session.target.chainName}</small></strong></div>}
-    {candidates.length > 0 && <fieldset className="sw-assets"><legend>Choose assets</legend>{candidates.map((a) => {
-      const k = assetKey(a), checked = Object.hasOwn(selected, k)
-      return <div key={k} className={'sw-asset' + (checked ? ' sw-picked' : '')}><label>
-        <input type="checkbox" checked={checked} disabled={!!busy} onChange={() => { setBatchRefused(false); setSelected((prev) => { const next = { ...prev }; if (checked) delete next[k]; else next[k] = 'max'; return next }) }} />
-        <span className="sw-icon">{a.logoUrl ? <img src={a.logoUrl} alt="" loading="lazy" referrerPolicy="no-referrer" /> : a.symbol.slice(0, 2)}</span>
-        <span className="sw-token"><strong>{a.symbol}</strong><small>{a.chainName}</small></span><span className="sw-value"><strong>{usd.format(a.usdValue)}</strong><small>{a.rawAmount == null ? '≈ ' : ''}{a.displayAmount}</small></span>
-      </label>{checked && <div className="sw-input"><label>Amount <input aria-label={'Amount of ' + a.symbol + ' on ' + a.chainName} inputMode="decimal" disabled={!!busy} placeholder="Max available" value={selected[k] === 'max' ? '' : selected[k]} onChange={(e) => setSelected({ ...selected, [k]: e.target.value })} /></label>
-        <button type="button" disabled={!!busy} onClick={() => setSelected({ ...selected, [k]: 'max' })}>Max</button></div>}</div>
-    })}</fieldset>}
-    {!busy && session && !candidates.length && <p className="sw-subtitle">No other supported assets were found in this wallet.</p>}
-    {alert}
-    {batchRefused && <button type="button" className="sw-link" disabled={!!busy} onClick={() => void run('Quoting…', () => getQuote(true))}>Get a new quote for separate transactions</button>}
-    {selectedCount ? <button type="button" className="sw-primary" disabled={!!busy} onClick={() => void run('Finding a route…', () => getQuote())}>{busy || 'Review sweep'}</button> :
-      <button type="button" className="sw-primary" disabled={!!busy || candidates.length > 0} onClick={() => void run('Loading balances…', load)}>{busy || (candidates.length ? 'Select assets to continue' : 'Refresh balances')}</button>}
-  </Shell>
+  return <AssetPicker wallet={wallet} assets={candidates} target={session?.target} selected={selected}
+    setSelected={(update) => { setBatchRefused(false); setSelected(update) }}
+    busy={busy} error={alert}
+    fallback={batchRefused && <button type="button" className="sw-link" disabled={!!busy}
+      onClick={() => void run('Quoting…', () => getQuote(true))}>Get a new quote for separate transactions</button>}
+    review={() => void run('Finding a route…', () => getQuote())}
+    refresh={() => void run('Loading balances…', load)} />
 }

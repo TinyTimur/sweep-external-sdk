@@ -26,7 +26,7 @@ await server.listen()
 let browser
 try {
   browser = await chromium.launch({ executablePath, headless: true })
-  for (const mode of ['signed', 'signed-zero', 'signed-no-callback', 'signed-mismatch', 'atomic', 'lost-batch', 'sequential', 'safe', 'decline', 'switch-account', 'unsupported', 'remaining', 'approval-expired', 'offchain-failure', 'report-outage',
+  for (const mode of ['modal', 'modal-limit', 'closed-funds', 'signed', 'signed-zero', 'signed-no-callback', 'signed-mismatch', 'atomic', 'lost-batch', 'sequential', 'safe', 'decline', 'switch-account', 'unsupported', 'remaining', 'approval-expired', 'offchain-failure', 'report-outage',
     'wrong-domain', 'wrong-plan', 'extra-field', 'expired-auth', 'settled-only', 'callbacks', 'archive', 'two-tabs',
     'bad-proof', 'bad-status', 'failed', 'funds-account-change', 'deposit-example',
     'delayed-funds', 'expired-funds']) {
@@ -42,8 +42,8 @@ async function exercise(context, mode) {
   let canPoll = mode !== 'lost-batch'
   page.on('pageerror', (e) => errors.push(e.message))
   const events = []
-  const observing = ['settled-only', 'callbacks', 'archive', 'two-tabs', 'bad-proof', 'bad-status', 'failed', 'funds-account-change', 'delayed-funds', 'expired-funds'].includes(mode)
-  let confirmed = !['archive', 'two-tabs', 'delayed-funds'].includes(mode)
+  const observing = ['closed-funds', 'settled-only', 'callbacks', 'archive', 'two-tabs', 'bad-proof', 'bad-status', 'failed', 'funds-account-change', 'delayed-funds', 'expired-funds'].includes(mode)
+  let confirmed = !['closed-funds', 'archive', 'two-tabs', 'delayed-funds'].includes(mode)
   let invalid = 'amount'
   await context.exposeFunction('observe', (name, payload) => events.push({ name, payload }))
   await context.exposeFunction('walletCall', (method, params) => { walletCalls.push({ method, params }) })
@@ -116,7 +116,9 @@ async function exercise(context, mode) {
     approvals.push(route.request().postDataJSON())
     await route.fulfill({ json: approval })
   })
-  const displayed = mode === 'remaining' ? [selection, second] : [selection]
+  const displayed = mode === 'modal' ? [selection, second, { ...selection, chainId: 42161, chainName: 'Arbitrum' }]
+    : mode === 'modal-limit' ? Array.from({ length: 51 }, (_, n) => ({ ...selection, address: '0x' + (n+1).toString(16).padStart(40, '0') }))
+    : mode === 'remaining' ? [selection, second] : [selection]
   await context.route('**/api/widget/v1/**', async (route) => {
     const req = route.request(), op = new URL(req.url()).pathname.split('/').pop()
     const body = req.postDataJSON()
@@ -132,7 +134,7 @@ async function exercise(context, mode) {
     if (op === 'balances') json = { balances: displayed }
     if (op === 'quote') {
       sequence++
-      activeSources = displayed.filter((s) => body.sources.some((input) => input.address === s.address))
+      activeSources = displayed.filter((s) => body.sources.some((input) => input.address === s.address && input.chainId === s.chainId))
       json = { feeBps: signed ? (mode === 'signed-mismatch' ? 3 : feeBps) : 0, intentSessionId: 'q' + sequence, token: 'quote', expiresAt: future(), quoteStatus: 'ready', failedSources: [],
         allocationPlan: { legs: [{ sourceAllocations: activeSources.map((s) => ({ ...s, allocatedAmount: s.displayAmount, allocatedRawAmount: s.rawAmount })) }] },
         selectedPlan: { isFullPlan: true, legs: [{ target: { ...target, targetToken: target }, provider: 'relay',
@@ -206,7 +208,53 @@ async function exercise(context, mode) {
     }
     await route.fulfill({ json, headers })
   })
-  await page.goto(server.resolvedUrls.local[0] + (mode === 'deposit-example' ? '?deposit' : signed && mode !== 'signed-no-callback' ? '?signed' : ''))
+  if (mode.startsWith('modal')) {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto(server.resolvedUrls.local[0] + (mode === 'modal' ? '?modal&dark' : '?modal&light'))
+    const launch = page.getByRole('button', { name: 'Open Sweep' })
+    const modal = page.getByRole('dialog')
+    await launch.waitFor()
+    assert.equal(requests.length, 0)
+    await launch.click()
+    await modal.getByRole('button', { name: 'Connect wallet' }).click()
+    await modal.getByRole('checkbox').first().waitFor()
+    assert.equal(await modal.locator('.sw-embed').getAttribute('data-theme'), mode === 'modal' ? 'dark' : 'light')
+    assert.ok(await modal.evaluate(node => node.scrollWidth <= node.clientWidth && node.offsetHeight <= innerHeight))
+    if (mode === 'modal-limit') {
+      assert.ok(await modal.getByRole('button', { name: 'Select up to 50 tokens' }).isDisabled())
+      assert.ok(await modal.getByRole('button', { name: '50 max per sweep' }).isDisabled())
+      return
+    }
+    const search = modal.getByRole('textbox', { name: 'Search token or address' })
+    await search.fill(second.address.toUpperCase())
+    assert.equal(await modal.getByRole('checkbox').count(), 1)
+    await modal.getByRole('button', { name: 'Select 1 token' }).click()
+    await modal.getByRole('textbox', { name: /Amount of NEXT/ }).fill('0.0000000000000001')
+    await modal.getByRole('button', { name: 'Clear search' }).click()
+    await modal.getByRole('button', { name: 'Select network' }).click()
+    await modal.getByRole('button', { name: /Ethereum/ }).click()
+    assert.equal(await modal.getByRole('checkbox').count(), 2)
+    await modal.getByRole('button', { name: 'Select all', exact: true }).click()
+    assert.equal(await modal.getByRole('textbox', { name: /Amount of NEXT/ }).inputValue(), '0.0000000000000001')
+    await page.keyboard.press('Escape')
+    await modal.waitFor({ state: 'hidden' })
+    assert.ok(await launch.evaluate(node => node === document.activeElement))
+    await launch.click()
+    await modal.getByRole('button', { name: 'Review sweep (2)' }).click()
+    await modal.getByRole('button', { name: 'Confirm in wallet' }).waitFor()
+    assert.deepEqual(requests.find(r => r.op === 'quote').body.sources.map(s => s.amount), ['max', '100'])
+    await modal.getByRole('button', { name: 'Back to assets' }).click()
+    await modal.getByRole('button', { name: 'Clear', exact: true }).click()
+    await modal.getByRole('button', { name: 'Select all tokens' }).click()
+    assert.equal(await modal.getByRole('checkbox', { checked: true }).count(), 3)
+    await modal.getByRole('button', { name: 'Close Sweep' }).click()
+    await modal.waitFor({ state: 'hidden' })
+    assert.equal(requests.some(r => r.op === 'prepare'), false)
+    assert.deepEqual(errors, [])
+    return
+  }
+  await page.goto(server.resolvedUrls.local[0] + (mode === 'closed-funds' ? '?modal&dark' : mode === 'deposit-example' ? '?deposit' : signed && mode !== 'signed-no-callback' ? '?signed' : ''))
+  if (mode === 'closed-funds') await page.getByRole('button', { name: 'Open Sweep' }).click()
   await page.getByRole('button', { name: 'Connect wallet' }).click()
   await page.getByRole('checkbox').first().waitFor()
   for (const checkbox of await page.getByRole('checkbox').all()) await checkbox.check()
@@ -301,6 +349,21 @@ async function exercise(context, mode) {
   const deliveries = () => events.filter(e => e.name === 'funds')
   const settlements = () => events.filter(e => e.name === 'settled')
   const polls = () => requests.filter(r => r.op === 'funds').length
+  if (mode === 'closed-funds') {
+    await waitUntil(() => polls() === 1)
+    await page.mouse.click(2, 2)
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    confirmed = true
+    for (let i = 0; i < 100 && !deliveries().length; i++) await page.waitForTimeout(100)
+    assert.equal(deliveries().length, 1)
+    await page.getByRole('button', { name: 'Open Sweep' }).click()
+    await page.getByText('Received · 25.21 USDC', { exact: true }).waitFor()
+    assert.equal(settlements().length, 1)
+    assert.equal(deliveries().length, 1)
+    assert.equal(methods().filter(m => m === 'eth_sendTransaction').length, 2)
+    assert.deepEqual(errors, [])
+    return
+  }
   if (mode === 'delayed-funds') {
     await waitUntil(() => polls() === 1)
     await page.getByText('Estimated delivery · 24.99 USDC').waitFor()

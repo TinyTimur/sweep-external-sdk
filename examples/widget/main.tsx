@@ -37,9 +37,20 @@ function DepositExample() {
   </div>
 }
 
+// The host owns the trigger. Keep the widget mounted to continue tracking when closed.
+function ModalExample() {
+  const [open, setOpen] = React.useState(false)
+  const theme = query.has('dark') ? 'dark' : query.has('light') ? 'light' : 'auto'
+  return <>
+    <button className="launch" type="button" onClick={() => setOpen(true)}>Open Sweep</button>
+    <SweepWidget widgetId={widgetId} apiUrl={apiUrl} theme={theme} open={open} onClose={() => setOpen(false)}
+      {...(query.has('signed') && { getQuoteAuthorization })} />
+  </>
+}
+
 const query = new URLSearchParams(location.search)
 createRoot(document.getElementById('root')!).render(
-  query.has('signed')
+  query.has('modal') ? <ModalExample /> : query.has('signed')
     ? <SweepWidget widgetId={widgetId} apiUrl={apiUrl} getQuoteAuthorization={getQuoteAuthorization} />
     : query.has('deposit')
     ? <DepositExample />
